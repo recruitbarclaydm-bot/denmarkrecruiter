@@ -47,6 +47,11 @@ import {
   Phone,
   Trash2,
   Check,
+  ExternalLink,
+  DollarSign,
+  Receipt,
+  Inbox,
+  RefreshCw,
 } from 'lucide-react';
 
 const COUNTRY_DIAL_CODES = [
@@ -245,12 +250,19 @@ export default function CandidatePortalPage() {
     sendDirectMessage,
     markMessagesAsRead,
     saveCandidateSignature,
+    submitDispatchedDocResponse,
   } = usePortalStore();
   const { t } = useLanguage();
   const { showToast } = useToast();
 
   // Active navigation tab
-  const [activeTab, setActiveTab] = useState<'overview' | 'kyc' | 'documents' | 'appointments' | 'support'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'actions' | 'kyc' | 'documents' | 'appointments' | 'support'>('overview');
+
+  // Dispatched Action Requests state
+  const [signedFilesMap, setSignedFilesMap] = useState<Record<string, File | null>>({});
+  const [receiptFilesMap, setReceiptFilesMap] = useState<Record<string, File | null>>({});
+  const [txRefMap, setTxRefMap] = useState<Record<string, string>>({});
+  const [submittingActionDocId, setSubmittingActionDocId] = useState<string | null>(null);
 
   // UI state
   const [maskPassport, setMaskPassport] = useState(true);
@@ -574,10 +586,67 @@ export default function CandidatePortalPage() {
     }
   };
 
-  // Documents requiring candidate signature
+  // Documents requiring candidate legacy signature
   const docsRequiringSignature = candidate.documents.filter(
-    (d) => d.requiresSignature && d.status !== 'verified'
+    (d) => d.requiresSignature && d.status !== 'verified' && d.category !== 'admin_dispatched'
   );
+
+  // Admin-dispatched workflow items (Action Requests & Receipts)
+  const dispatchedWorkflowDocs = candidate.documents.filter(
+    (d) => d.category === 'admin_dispatched' || d.isDispatchedByAdmin
+  );
+  const actionRequiredWorkflowDocs = dispatchedWorkflowDocs.filter((d) => {
+    const wf =
+      d.workflowStatus ||
+      (d.status === 'verified'
+        ? 'approved'
+        : d.status === 'signed_pending_review'
+        ? 'signed'
+        : d.status === 'rejected'
+        ? 'rejected'
+        : 'dispatched');
+    return wf === 'dispatched' || wf === 'rejected';
+  });
+
+  const handleOpenSignedStorage = async (path?: string) => {
+    if (!path) return;
+    const opened = window.open('about:blank', '_blank');
+    const url = await getSignedDocumentUrl(path);
+    if (opened) opened.location.href = url;
+  };
+
+  const handleSubmitDispatchedAction = async (doc: DocumentRecord) => {
+    const signedFile = signedFilesMap[doc.id];
+    const receiptFile = receiptFilesMap[doc.id];
+    const requiresPayment = Boolean(doc.paymentAmount);
+
+    if (!signedFile) {
+      showToast('Please upload your signed document (Step 2) before submitting.', 'error');
+      return;
+    }
+    if (requiresPayment && !receiptFile && !doc.receiptStoragePath) {
+      showToast(`Please upload your payment receipt for ${doc.paymentAmount} (Step 3).`, 'error');
+      return;
+    }
+
+    setSubmittingActionDocId(doc.id);
+    try {
+      await submitDispatchedDocResponse(
+        candidate.id,
+        doc.id,
+        signedFile,
+        receiptFile || null,
+        txRefMap[doc.id] || ''
+      );
+      setSignedFilesMap((prev) => ({ ...prev, [doc.id]: null }));
+      setReceiptFilesMap((prev) => ({ ...prev, [doc.id]: null }));
+      showToast(`Submitted "${doc.title}" — awaiting coordinator approval.`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to submit response.', 'error');
+    } finally {
+      setSubmittingActionDocId(null);
+    }
+  };
 
   // Unread coordinator messages count
   const unreadMessagesCount =
@@ -702,11 +771,20 @@ export default function CandidatePortalPage() {
           </div>
         </div>
 
-        {/* 5-TAB HORIZONTAL NAVIGATION BAR */}
+        {/* HORIZONTAL NAVIGATION BAR */}
         <div className="bg-white dark:bg-slate-900 rounded-xl p-1.5 shadow-sm border border-slate-200 dark:border-slate-800 overflow-x-auto">
           <nav className="flex space-x-1 min-w-max" aria-label="Portal Navigation Tabs">
             {[
               { id: 'overview', label: '🏠 Overview & Stage', badge: null },
+              {
+                id: 'actions',
+                label: '📩 Action Requests & Receipts',
+                badge: actionRequiredWorkflowDocs.length > 0 ? `${actionRequiredWorkflowDocs.length} Due` : dispatchedWorkflowDocs.length > 0 ? `${dispatchedWorkflowDocs.length}` : null,
+                badgeColor:
+                  actionRequiredWorkflowDocs.length > 0
+                    ? 'bg-amber-500 text-white animate-pulse'
+                    : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
+              },
               {
                 id: 'kyc',
                 label: '🪪 Edit KYC Profile',
@@ -775,6 +853,38 @@ export default function CandidatePortalPage() {
         {/* TAB 1: OVERVIEW & STAGE */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
+            {/* High-Visibility Action Banner for Dispatched Coordinator Requests */}
+            {actionRequiredWorkflowDocs.length > 0 && (
+              <div className="p-4 sm:p-5 rounded-xl border-2 border-amber-400 dark:border-amber-600/80 bg-gradient-to-r from-amber-50 via-amber-50/80 to-emerald-50/70 dark:from-amber-950/50 dark:via-slate-900 dark:to-emerald-950/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2.5 rounded-xl bg-amber-500 text-white shadow-sm shrink-0">
+                    <Inbox className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-extrabold text-amber-950 dark:text-amber-200">
+                        📩 Action Required from Your Coordinator ({actionRequiredWorkflowDocs.length})
+                      </h3>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-200 uppercase">
+                        Action Needed
+                      </span>
+                    </div>
+                    <p className="text-xs text-amber-900/90 dark:text-slate-300 mt-1">
+                      You have {actionRequiredWorkflowDocs.length} document or payment request(s) requiring download, signature, or receipt upload:{' '}
+                      <strong>{actionRequiredWorkflowDocs.map((d) => d.title).join(', ')}</strong>.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('actions')}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+                >
+                  <span>Open Action Requests &rarr;</span>
+                </button>
+              </div>
+            )}
+
             {/* Stepper */}
             <Stepper candidate={candidate} />
 
@@ -956,6 +1066,290 @@ export default function CandidatePortalPage() {
 
             {/* Pre-departure Checklist */}
             <ChecklistCard />
+          </div>
+        )}
+
+        {/* TAB: ACTION REQUESTS & RECEIPTS (WEB DOCUMENT WORKFLOW) */}
+        {activeTab === 'actions' && (
+          <div className="space-y-5">
+            <div className="bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                  <Inbox className="h-4 w-4" />
+                  <span>Coordinator Document &amp; Payment Request Center</span>
+                </div>
+                <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1">
+                  📩 Action Requests &amp; Receipts
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Download official coordinator documents, upload your signed copy and required payment receipt, and track approval status.
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                {dispatchedWorkflowDocs.length} Dispatched Item(s)
+              </span>
+            </div>
+
+            {dispatchedWorkflowDocs.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-xl p-10 text-center border border-dashed border-slate-300 dark:border-slate-700 space-y-2">
+                <Inbox className="w-8 h-8 text-slate-400 mx-auto" />
+                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-200">
+                  No Pending Coordinator Requests
+                </h3>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  When your coordinator dispatches an employment contract, offer letter, power of attorney, or fee invoice, it will appear here with download and upload steps.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {dispatchedWorkflowDocs.map((doc) => {
+                  const wfStatus =
+                    doc.workflowStatus ||
+                    (doc.status === 'verified'
+                      ? 'approved'
+                      : doc.status === 'signed_pending_review'
+                      ? 'signed'
+                      : doc.status === 'rejected'
+                      ? 'rejected'
+                      : 'dispatched');
+                  const requiresPayment = Boolean(doc.paymentAmount);
+                  const isInteractive = wfStatus === 'dispatched' || wfStatus === 'rejected';
+                  const isSubmittingThis = submittingActionDocId === doc.id;
+                  const selectedSignedFile = signedFilesMap[doc.id];
+                  const selectedReceiptFile = receiptFilesMap[doc.id];
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className={`bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 shadow-sm border-2 space-y-5 transition-all ${
+                        wfStatus === 'rejected'
+                          ? 'border-red-300 dark:border-red-800'
+                          : wfStatus === 'dispatched'
+                          ? 'border-amber-300 dark:border-amber-700/80'
+                          : wfStatus === 'approved'
+                          ? 'border-emerald-300 dark:border-emerald-800'
+                          : 'border-emerald-200 dark:border-emerald-800/60'
+                      }`}
+                    >
+                      {/* Header Row */}
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+                        <div className="space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-base font-extrabold text-slate-900 dark:text-slate-100">
+                              {doc.title}
+                            </h3>
+                            {doc.paymentAmount && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                <DollarSign className="w-3 h-3" />
+                                <span>Payment Required: {doc.paymentAmount}</span>
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <strong>Coordinator Purpose / Instructions:</strong> {doc.purpose || doc.body}
+                          </p>
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            Dispatched on {doc.date}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0">
+                          {wfStatus === 'approved' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>✅ Approved by Coordinator</span>
+                            </span>
+                          )}
+                          {wfStatus === 'signed' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                              <Clock className="w-4 h-4" />
+                              <span>✅ Submitted — Awaiting Admin Approval</span>
+                            </span>
+                          )}
+                          {wfStatus === 'rejected' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800">
+                              <AlertCircle className="w-4 h-4" />
+                              <span>❌ Re-upload Requested</span>
+                            </span>
+                          )}
+                          {wfStatus === 'dispatched' && (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                              <Clock className="w-4 h-4" />
+                              <span>⏳ Action Required</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Rejection Reason Banner */}
+                      {wfStatus === 'rejected' && doc.rejectionReason && (
+                        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-xs text-red-900 dark:text-red-200 flex items-start gap-2.5">
+                          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-bold uppercase tracking-wider text-[11px]">
+                              Coordinator Correction Feedback:
+                            </div>
+                            <p className="mt-0.5 leading-relaxed">{doc.rejectionReason}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Step 1 — Download Official Document */}
+                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            Step 1 &mdash; Download Official Document
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Open or download the official document attached by your coordinator, review all pages, and sign as instructed.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => (doc.storagePath ? void handleOpenSignedStorage(doc.storagePath) : void previewDocument(doc))}
+                          className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-sm transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download Official File</span>
+                        </button>
+                      </div>
+
+                      {/* Steps 2-4 (Interactive Upload & Submit) OR Submitted Summary */}
+                      {isInteractive ? (
+                        <div className="space-y-4">
+                          <div className={`grid grid-cols-1 ${requiresPayment ? 'md:grid-cols-2' : ''} gap-4`}>
+                            {/* Step 2 — Upload Signed Document * */}
+                            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 space-y-2.5">
+                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                Step 2 &mdash; Upload Signed Document *
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                Upload your signed scan or PDF (PDF, JPG, PNG up to 10MB).
+                              </p>
+                              <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-emerald-500 bg-white dark:bg-slate-900 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
+                                <Upload className="w-4 h-4 text-emerald-600" />
+                                <span className="truncate">
+                                  {selectedSignedFile ? selectedSignedFile.name : 'Choose Signed File (PDF/JPG/PNG)'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="application/pdf,image/jpeg,image/png"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0] || null;
+                                    setSignedFilesMap((prev) => ({ ...prev, [doc.id]: file }));
+                                  }}
+                                />
+                              </label>
+                            </div>
+
+                            {/* Step 3 — Upload Payment Receipt (when paymentAmount specified) */}
+                            {requiresPayment && (
+                              <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20 space-y-2.5">
+                                <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+                                  <span>Step 3 &mdash; Upload Payment Receipt *</span>
+                                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
+                                    {doc.paymentAmount}
+                                  </span>
+                                </div>
+                                <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 border-dashed border-amber-300 dark:border-amber-700 hover:border-emerald-500 bg-white dark:bg-slate-900 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
+                                  <Receipt className="w-4 h-4 text-amber-600" />
+                                  <span className="truncate">
+                                    {selectedReceiptFile ? selectedReceiptFile.name : 'Choose Payment Receipt (PDF/JPG/PNG)'}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="application/pdf,image/jpeg,image/png"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0] || null;
+                                      setReceiptFilesMap((prev) => ({ ...prev, [doc.id]: file }));
+                                    }}
+                                  />
+                                </label>
+                                <input
+                                  type="text"
+                                  value={txRefMap[doc.id] || ''}
+                                  onChange={(e) => setTxRefMap((prev) => ({ ...prev, [doc.id]: e.target.value }))}
+                                  placeholder="Optional Transaction Reference ID (e.g. TX-849201)"
+                                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono"
+                                />
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Step 4 — Submit Button */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                            <span className="text-[11px] text-slate-500">
+                              Step 4 &mdash; Submit your files to alert your coordinator desk immediately.
+                            </span>
+                            <button
+                              type="button"
+                              disabled={isSubmittingThis || !selectedSignedFile}
+                              onClick={() => void handleSubmitDispatchedAction(doc)}
+                              className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                            >
+                              {isSubmittingThis ? (
+                                <RefreshCw className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Send className="w-4 h-4" />
+                              )}
+                              <span>
+                                {isSubmittingThis
+                                  ? 'Uploading & Submitting...'
+                                  : requiresPayment
+                                  ? 'Submit Signed Doc & Payment Receipt'
+                                  : 'Submit Signed Document'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-4 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
+                            <div className="font-bold flex items-center gap-1.5">
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              <span>
+                                {wfStatus === 'approved'
+                                  ? 'Approved & Verified by Coordinator Desk'
+                                  : '✅ Submitted — Awaiting Admin Approval'}
+                              </span>
+                            </div>
+                            {doc.transactionRef && (
+                              <div className="text-[11px] font-mono text-emerald-800/80 dark:text-emerald-300/80">
+                                Transaction Ref: {doc.transactionRef}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {doc.signedStoragePath && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSignedStorage(doc.signedStoragePath)}
+                                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span>View Signed Copy</span>
+                              </button>
+                            )}
+                            {doc.receiptStoragePath && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSignedStorage(doc.receiptStoragePath)}
+                                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                                <span>View Receipt</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -1661,21 +2055,21 @@ export default function CandidatePortalPage() {
               })}
             </div>
 
-            {/* Dispatched Contracts / Additional Documents Section */}
-            {candidate.documents.filter((d) => d.isDispatchedByAdmin).length > 0 && (
+            {/* Legacy Agency Contracts Section */}
+            {candidate.documents.filter((d) => d.isDispatchedByAdmin && d.category !== 'admin_dispatched').length > 0 && (
               <div className="bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 space-y-4">
                 <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2">
                     <FileText className="w-5 h-5 text-emerald-700 dark:text-emerald-400" />
                     <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      Dispatched Contracts &amp; Agency Documents
+                      Agency Contracts &amp; Letters
                     </h3>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {candidate.documents
-                    .filter((d) => d.isDispatchedByAdmin)
+                    .filter((d) => d.isDispatchedByAdmin && d.category !== 'admin_dispatched')
                     .map((doc) => (
                       <div
                         key={doc.id}

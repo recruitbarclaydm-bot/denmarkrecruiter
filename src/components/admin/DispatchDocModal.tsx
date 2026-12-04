@@ -3,8 +3,9 @@
 import React, { useState } from 'react';
 import { CandidateRecord } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
+import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { X, Send, FileText, CheckCircle2, ShieldCheck, PenTool } from 'lucide-react';
+import { X, Send, FileText, DollarSign, Upload, RefreshCw } from 'lucide-react';
 
 interface DispatchDocModalProps {
   isOpen: boolean;
@@ -12,100 +13,121 @@ interface DispatchDocModalProps {
   candidate: CandidateRecord;
 }
 
+const TITLE_PRESETS = [
+  'Employment Contract',
+  'Offer Letter',
+  'SIRI Power of Attorney',
+  'VFS Fee Invoice',
+  'Custom',
+] as const;
+
 export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
   isOpen,
   onClose,
   candidate,
 }) => {
-  const { dispatchAdminDocument } = usePortalStore();
+  const { dispatchWorkflowDocument } = usePortalStore();
+  const { user } = useAuth();
   const { showToast } = useToast();
 
-  const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Employment');
-  const [body, setBody] = useState('');
-  const [requiresSignature, setRequiresSignature] = useState(true);
-  const [preset, setPreset] = useState('');
-  const [fileName, setFileName] = useState('');
-  const [fileData, setFileData] = useState<string>();
+  const [selectedTitleOption, setSelectedTitleOption] = useState<string>('Employment Contract');
+  const [customTitle, setCustomTitle] = useState('');
+  const [purpose, setPurpose] = useState('');
+  const [paymentAmount, setPaymentAmount] = useState('');
+  const [currency, setCurrency] = useState<'EUR' | 'NPR' | 'USD'>('EUR');
+  const [attachedFile, setAttachedFile] = useState<File | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   if (!isOpen) return null;
 
-  const presets = [
-    {
-      title: 'Danish Seasonal Agricultural Contract Addendum (2026/2027)',
-      category: 'Employment',
-      body: 'Official addendum to employment contract stipulating collective agreement wages (DKK 135.50/hr), weekly 37-hour work commitment, and seasonal housing allocation under Danish 3F collective terms.',
-      sig: true,
-    },
-    {
-      title: 'SIRI Statutory Biometric Declaration & Representation Accord',
-      category: 'SIRI Official',
-      body: 'Statutory instrument authorizing Danish Agency for International Recruitment and Integration (SIRI) and VFS Global to capture and verify ten-finger biometric scans and high-resolution facial biometrics.',
-      sig: true,
-    },
-    {
-      title: 'Employer Housing & Mandatory Medical Insurance Guarantee',
-      category: 'Compliance',
-      body: 'Verified undertaking by Danish Sponsor confirming approved living quarters compliant with Danish agricultural health codes and municipal registration upon arrival.',
-      sig: false,
-    },
-  ];
+  const finalTitle = selectedTitleOption === 'Custom' ? customTitle.trim() : selectedTitleOption;
 
-  const handleApplyPreset = (index: number) => {
-    const p = presets[index];
-    if (p) {
-      setTitle(p.title);
-      setCategory(p.category);
-      setBody(p.body);
-      setRequiresSignature(p.sig);
-    }
-  };
-
-  const handleDispatch = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !body.trim()) {
-      showToast('Title and document description are required.', 'error');
-      return;
-    }
-
-    dispatchAdminDocument(candidate.id, title.trim(), category, body.trim(), requiresSignature, fileData);
-    showToast(`Dispatched "${title}" to ${candidate.name}'s candidate portal.`, 'success');
-    onClose();
-  };
-
-  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      showToast('File size must be under 10MB.', 'error');
+    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      showToast('Please select a PDF, JPG, or PNG file.', 'error');
       event.target.value = '';
       return;
     }
-    setFileName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => setFileData(reader.result as string);
-    reader.readAsDataURL(file);
+    if (file.size > 5 * 1024 * 1024) {
+      showToast('Attached file must be 5MB or smaller.', 'error');
+      event.target.value = '';
+      return;
+    }
+    setAttachedFile(file);
+  };
+
+  const resetForm = () => {
+    setSelectedTitleOption('Employment Contract');
+    setCustomTitle('');
+    setPurpose('');
+    setPaymentAmount('');
+    setCurrency('EUR');
+    setAttachedFile(null);
+  };
+
+  const handleDispatch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!finalTitle) {
+      showToast('Please select or enter a Document Title.', 'error');
+      return;
+    }
+    if (!purpose.trim()) {
+      showToast('Purpose / Instructions are required.', 'error');
+      return;
+    }
+    if (!attachedFile) {
+      showToast('Please attach the official PDF, JPG, or PNG file.', 'error');
+      return;
+    }
+
+    const numericPayment = Number(paymentAmount);
+    const paymentPayload =
+      paymentAmount.trim() !== '' && !isNaN(numericPayment) && numericPayment > 0
+        ? { amount: numericPayment, currency }
+        : null;
+
+    setIsSubmitting(true);
+    try {
+      await dispatchWorkflowDocument(
+        candidate.id,
+        finalTitle,
+        purpose.trim(),
+        attachedFile,
+        paymentPayload,
+        user?.name || 'Coordinator Desk'
+      );
+      showToast(`Dispatched "${finalTitle}" to ${candidate.name}'s portal.`, 'success');
+      resetForm();
+      onClose();
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to dispatch document.', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-fade-in overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
       <div className="relative w-full max-w-xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 space-y-5 my-8">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <span className="p-1.5 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400">
+          <div className="flex items-center gap-2.5">
+            <span className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400">
               <Send className="w-5 h-5" />
             </span>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Dispatch Document to Candidate
+                Dispatch Document &amp; Action Request
               </h2>
               <p className="text-xs text-slate-500">
-                Target: <strong>{candidate.name}</strong> ({candidate.passportNumber})
+                Candidate: <strong>{candidate.name}</strong> ({candidate.passportNumber})
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
           >
@@ -113,103 +135,104 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
           </button>
         </div>
 
-        {/* Quick Presets */}
-        <div className="space-y-1.5">
-          <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-            Quick Document Templates
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {presets.map((p, idx) => (
-              <button
-                key={p.title}
-                type="button"
-                onClick={() => handleApplyPreset(idx)}
-                className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors truncate max-w-xs"
-              >
-                {p.title.split(' ')[0]} {p.title.split(' ')[1]}...
-              </button>
-            ))}
-          </div>
-        </div>
-
         <form onSubmit={handleDispatch} className="space-y-4">
-          {/* Document Title */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Document Title *
+          {/* 1. Document Title */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+              1. Document Title *
             </label>
-            <input
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Seasonal Employment Addendum & Wage Accord"
-              required
-              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-primary focus:outline-none"
-            />
+            <select
+              value={selectedTitleOption}
+              onChange={(e) => setSelectedTitleOption(e.target.value)}
+              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+            >
+              {TITLE_PRESETS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === 'Custom' ? 'Custom Document Title...' : opt}
+                </option>
+              ))}
+            </select>
+
+            {selectedTitleOption === 'Custom' && (
+              <input
+                type="text"
+                value={customTitle}
+                onChange={(e) => setCustomTitle(e.target.value)}
+                placeholder="Enter custom document title..."
+                required
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              />
+            )}
           </div>
 
-          {/* Category */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Category
-              </label>
-              <select
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-primary focus:outline-none"
-              >
-                <option value="Employment">Employment</option>
-                <option value="SIRI Official">SIRI Official</option>
-                <option value="Identity">Identity</option>
-                <option value="Compliance">Compliance</option>
-                <option value="Financial">Financial</option>
-              </select>
-            </div>
-
-            {/* Signature Requirement Toggle */}
-            <div className="flex flex-col justify-end">
-              <label className="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={requiresSignature}
-                  onChange={(e) => setRequiresSignature(e.target.checked)}
-                  className="rounded border-slate-300 text-brand-primary focus:ring-brand-primary"
-                />
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
-                  <PenTool className="w-3.5 h-3.5 text-brand-primary" />
-                  <span>Require Signature</span>
-                </span>
-              </label>
-            </div>
-          </div>
-
-          {/* Body / Description */}
+          {/* 2. Purpose / Instructions */}
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Document Provisions &amp; Instructions *
+              2. Purpose / Instructions for Candidate *
             </label>
             <textarea
-              rows={4}
-              value={body}
-              onChange={(e) => setBody(e.target.value)}
-              placeholder="Enter official legal provisions, obligations, and specific instructions for the candidate..."
+              rows={3}
+              value={purpose}
+              onChange={(e) => setPurpose(e.target.value)}
+              placeholder="Explain clearly what this document is for and what the candidate must sign, pay, and upload..."
               required
-              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-primary focus:outline-none"
+              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             />
           </div>
 
+          {/* 3. Payment Amount (Optional) */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-2">
+            <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <DollarSign className="w-3.5 h-3.5 text-emerald-600" />
+              <span>3. Required Payment Amount (Optional)</span>
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as 'EUR' | 'NPR' | 'USD')}
+                className="px-3 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              >
+                <option value="EUR">EUR (€)</option>
+                <option value="NPR">NPR (Rs)</option>
+                <option value="USD">USD ($)</option>
+              </select>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                placeholder="0 (Leave blank if no payment required)"
+                className="col-span-2 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">
+              If set above 0, the candidate will be prompted to upload their payment receipt alongside the signed document.
+            </p>
+          </div>
+
+          {/* 4. Attach Official File */}
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              Optional Document File
+              4. Attach Official File (PDF, JPG, PNG up to 5MB) *
             </label>
-            <input
-              type="file"
-              accept=".pdf,image/png,image/jpeg"
-              onChange={handleFileUpload}
-              className="text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border-0 file:text-xs file:font-semibold file:bg-blue-100 file:text-blue-800 hover:file:bg-blue-200 cursor-pointer"
-            />
-            {fileName && <div className="text-[10px] text-slate-500 mt-1 font-mono">{fileName}</div>}
+            <label className="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800/40 hover:border-emerald-500 cursor-pointer transition-colors">
+              <Upload className="w-6 h-6 text-slate-400 mb-1.5" />
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                {attachedFile ? attachedFile.name : 'Click to attach PDF, JPG, or PNG'}
+              </span>
+              <span className="text-[10px] text-slate-400 mt-0.5">
+                {attachedFile
+                  ? `${(attachedFile.size / 1024).toFixed(1)} KB ready`
+                  : 'Max 5MB · Uploaded securely to private bucket'}
+              </span>
+              <input
+                type="file"
+                accept="application/pdf,image/jpeg,image/png"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </label>
           </div>
 
           {/* Actions */}
@@ -217,16 +240,18 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              disabled={isSubmitting}
               className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-bold rounded-lg bg-brand-primary hover:bg-brand-secondary text-white shadow-sm transition-colors flex items-center gap-1.5"
+              disabled={isSubmitting || !attachedFile}
+              className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
             >
-              <Send className="w-3.5 h-3.5" />
-              <span>Dispatch to Candidate</span>
+              {isSubmitting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+              <span>{isSubmitting ? 'Dispatching...' : 'Dispatch to Candidate'}</span>
             </button>
           </div>
         </form>

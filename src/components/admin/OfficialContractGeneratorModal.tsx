@@ -28,7 +28,7 @@ type TemplateType =
   | 'job_offer_contract'
   | 'siri_sponsorship_clearance'
   | 'embassy_biometrics_notice'
-  | 'subscription_denbar_receipt';
+  | 'relocation_onboarding_clearance';
 
 const escapeHtml = (str: string = '') =>
   str.replace(/[&<>"']/g, (match) => {
@@ -59,12 +59,11 @@ export const OfficialContractGeneratorModal: React.FC<OfficialContractGeneratorM
   const [isGenerating, setIsGenerating] = useState(false);
 
   const sponsorCode = candidate.employer?.sponsorCode || '#944135';
-  const employerName = candidate.employer?.name || 'AgroNord A/S & Denbar Green Sector Partner Consortium';
+  const employerName = candidate.employer?.name || 'AgroNord A/S';
   const caseOrderId = candidate.siriCaseOrder?.caseOrderId || `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`;
   const schemeTitle = candidate.schemeType === 'siri_herdsman'
     ? 'Danish Herdsman & Agricultural Specialist Scheme (SIRI Section 9a)'
     : 'Denmark Seasonal Agricultural Scheme & Green Sector Collective Agreement';
-  const denbarBalance = candidate.denbarAccount?.amount || '€900.00';
   const today = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 
   // Generate template default texts
@@ -86,7 +85,7 @@ Case Reference: ${caseOrderId}
 - Contract Term: Seasonal Agricultural Cycle (24 Months renewable).
 - Standard Working Hours: 37 hours per week with overtime regulated under Danish 3F collective rates.
 - Collective Agreement Monthly Wage: DKK 35,705.00 / month (equivalent hourly: DKK 135.50 - 222.00).
-- Statutory Denbar Relocation Buffer: Disbursed upon arrival (${denbarBalance}).
+- Statutory VFS & Relocation Coordination: Managed directly through Danish employer sponsorship (#${sponsorCode}).
 
 3. STATUTORY COMPLIANCE & HOUSING
 The employer guarantees verified employer-provided accommodation meeting Danish municipal health, sanitation, and safety standards at Havnegade 42, 5000 Odense C, Denmark.
@@ -146,12 +145,12 @@ APPLICANT MANDATORY CHECKLIST:
 - Receipt of statutory SIRI administrative fee and VFS service charge reconciliation.`,
         };
 
-      case 'subscription_denbar_receipt':
+      case 'relocation_onboarding_clearance':
         return {
-          title: `Official Subscription Fee & Denbar Clearance Receipt Stamp - €45.00`,
+          title: `Employer Relocation & Pre-Departure Clearance Attestation - ${caseOrderId}`,
           defaultRequiresSignature: false,
-          body: `DENBAR & DENMARK RECRUITMENT CONSORTIUM
-OFFICIAL PORTAL SUBSCRIPTION & STATUTORY DISPATCH RECEIPT
+          body: `DENMARK RECRUITMENT & EMPLOYER COORDINATION DESK
+OFFICIAL PRE-DEPARTURE CLEARANCE ATTESTATION
 
 Candidate Name: ${candidate.name}
 Passport ID: ${candidate.passportNumber}
@@ -159,13 +158,13 @@ Assigned Ref: ${caseOrderId}
 Scheme: ${schemeTitle}
 Sponsor ID: ${sponsorCode}
 
-FINANCIAL CLEARANCE SUMMARY:
-- Portal Subscription & Biometric Crypto-Sync Fee: €45.00 (Reconciled / Certified)
-- Denbar Sponsored Relocation Account: ${denbarBalance} (Active in Escrow)
-- VFS Consular Biometrics Allowance: Fully Sponsored by Sponsoring Employer #${sponsorCode}
+CLEARANCE SUMMARY:
+- Recruitment Dossier Verification: Cleared for Stage 4 & Stage 5 Processing
+- Sponsoring Employer Placement: Confirmed (${employerName})
+- VFS Consular Biometrics Coordination: Active under Sponsor #${sponsorCode}
 
-TRANSACTION AUDIT NOTE:
-The payment has been reconciled with the central recruitment clearinghouse. The candidate dossier has been cleared for Stage 4 Live Zoom Facial Verification and subsequent Stage 5 Embassy Biometrics submission. No additional processing charges may be levied upon the candidate.
+COORDINATION AUDIT NOTE:
+The candidate dossier has been verified by the recruitment coordination desk and cleared for Stage 4 Live Zoom Facial Verification and Stage 5 Embassy Biometrics submission.
 
 Certified by: ${actor}
 Date of Certification: ${today}`,
@@ -446,9 +445,9 @@ Date of Certification: ${today}`,
               icon: PenTool,
             },
             {
-              id: 'subscription_denbar_receipt' as TemplateType,
-              title: '4. Fee & Denbar Receipt',
-              desc: `€45 Verified & ${denbarBalance}`,
+              id: 'relocation_onboarding_clearance' as TemplateType,
+              title: '4. Onboarding Clearance',
+              desc: `Sponsor #${sponsorCode} Cleared`,
               icon: Sparkles,
             },
           ].map((item) => {

@@ -42,6 +42,23 @@ export type DocumentStatus =
   | 'rejected'
   | 'signed_pending_review';
 
+export type DispatchedWorkflowStatus = 'dispatched' | 'signed' | 'approved' | 'rejected';
+
+export interface DispatchedWorkflowMeta {
+  schema: 'dispatched_workflow_v1';
+  purpose: string;
+  paymentAmount?: string | null;
+  currency?: 'EUR' | 'NPR' | 'USD';
+  numericAmount?: number;
+  workflowStatus: DispatchedWorkflowStatus;
+  signedStoragePath?: string;
+  receiptStoragePath?: string;
+  transactionRef?: string;
+  dispatchedAt: string;
+  submittedAt?: string;
+  approvedAt?: string;
+}
+
 export interface DocumentRecord {
   id: string;
   key: string;
@@ -70,6 +87,15 @@ export interface DocumentRecord {
   signedAt?: string;
   signerLegalName?: string;
   transactionDetails?: ServiceFeeTransaction;
+  purpose?: string;
+  paymentAmount?: string | null;
+  signedStoragePath?: string;
+  signedFileUrl?: string;
+  receiptStoragePath?: string;
+  receiptFileUrl?: string;
+  transactionRef?: string;
+  workflowStatus?: DispatchedWorkflowStatus;
+  workflowMeta?: DispatchedWorkflowMeta;
 }
 
 export interface ServiceFeeTransaction {
@@ -133,7 +159,7 @@ export interface CandidateProcessMetadata {
   videoInterview?: VideoInterviewSchedule;
   applicationCenter?: ApplicationCenterSchedule;
   coordinatorNotes?: string;
-  priority?: 'Normal' | 'High Priority' | 'Ready' | 'On Hold';
+  priority?: 'Normal' | 'High' | 'Urgent' | 'High Priority' | 'Ready' | 'On Hold';
   evaluation?: CandidateEvaluationScorecard;
   messages?: DirectCoordinatorMessage[];
   prepChecklist?: InterviewPreparationChecklist;
@@ -141,7 +167,7 @@ export interface CandidateProcessMetadata {
 
 export interface AdminCrmMetadata {
   notes: string;
-  priority: 'Normal' | 'High Priority' | 'Ready' | 'On Hold';
+  priority: 'Normal' | 'High' | 'Urgent' | 'High Priority' | 'Ready' | 'On Hold';
 }
 
 export interface VfsAppointment {

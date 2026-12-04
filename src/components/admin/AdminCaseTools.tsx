@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CandidateProcessMetadata, CandidateRecord } from '@/types';
+import { CandidateRecord, DocumentRecord } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useToast } from '@/context/ToastContext';
 import { getSignedDocumentUrl } from '@/lib/supabase';
@@ -14,21 +14,26 @@ import {
   Video,
   Copy,
   AlertTriangle,
-  Building2,
-  DollarSign,
   Sparkles,
   PenTool,
   Star,
   MessageSquare,
   Award,
   Check,
+  ExternalLink,
+  DollarSign,
+  XCircle,
+  Clock,
+  Receipt,
+  FileCheck,
 } from 'lucide-react';
 import { OfficialContractGeneratorModal } from './OfficialContractGeneratorModal';
 
 interface AdminCaseToolsProps {
   candidate: CandidateRecord;
   actor: string;
-  activeTab?: 'overview' | 'financial' | 'interviews' | 'all';
+  activeTab?: 'overview' | 'dispatched' | 'interviews' | 'all';
+  onOpenDispatchModal?: () => void;
 }
 
 const inputClass =
@@ -41,21 +46,19 @@ const notificationPresets = {
     'Please review your profile details and upload any missing documents in your candidate portal.',
   'Zoom Facial Verification Scheduled':
     'Your Stage 4 Live Zoom Facial Verification is scheduled. Review the meeting details and preparation notes in your candidate portal.',
-  'Contract Dispatched for Signature':
-    'An official employment contract and placement accord has been dispatched. Please review and electronically sign in your portal.',
-  'Subscription Receipt Verified':
-    'Your €45 subscription receipt has been verified and your Denbar account is approved.',
+  'Document Dispatched for Signature':
+    'An official document has been dispatched to your Action Requests & Receipts tab. Please review, sign, and submit your response.',
   'Stage 5 Biometrics Confirmed':
     'Your Stage 5 Embassy / VFS Global Biometrics appointment is confirmed. Bring your original passport and printed appointment slip.',
   'Custom Agency Notice': '',
 };
 
-const RECEIPT_REJECTION_CHIPS = [
-  'Invalid / Unverifiable Payment Transaction ID',
-  'Blurry / Illegible Receipt Screenshot',
-  'Amount Does Not Match €45 Statutory Fee',
-  'Payment Date Outside Permitted Cycle',
-  'Payer Name Does Not Match Applicant',
+const DISPATCH_REJECTION_CHIPS = [
+  'Signature missing on final page',
+  'Payment receipt unreadable or blurry',
+  'Transaction reference does not match amount',
+  'All 4 corners of document must be visible',
+  'Wrong document uploaded',
 ];
 
 const RatingSelector = ({
@@ -95,10 +98,14 @@ const RatingSelector = ({
   </div>
 );
 
-export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor, activeTab = 'all' }) => {
+export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
+  candidate,
+  actor,
+  activeTab = 'all',
+  onOpenDispatchModal,
+}) => {
   const {
-    updateCandidateAgencyDetails,
-    reviewServiceFeeReceipt,
+    reviewDispatchedDocument,
     updateCandidateProcessMeta,
     sendCandidateNotification,
     adminCrmMetadata,
@@ -109,14 +116,9 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor
   } = usePortalStore();
   const { showToast } = useToast();
 
-  const [balance, setBalance] = useState(candidate.denbarAccount?.amount || '€900.00');
-  const [feeStatus, setFeeStatus] = useState(
-    candidate.actionRequired?.subscription || candidate.denbarAccount?.status || '€45 Pending'
-  );
-  const [sponsorCode, setSponsorCode] = useState(candidate.employer.sponsorCode || '#944135');
-  const [caseOrderId, setCaseOrderId] = useState(candidate.siriCaseOrder.caseOrderId || '');
-  const [employerName, setEmployerName] = useState(candidate.employer.name || '');
-  const [rejectReceiptReason, setRejectReceiptReason] = useState(RECEIPT_REJECTION_CHIPS[0]);
+  // Rejection state for Dispatched Docs & Payments
+  const [rejectingDocId, setRejectingDocId] = useState<string | null>(null);
+  const [rejectReasonText, setRejectReasonText] = useState<string>(DISPATCH_REJECTION_CHIPS[0]);
 
   // Stage 4 Zoom Scheduler
   const [meetingUrl, setMeetingUrl] = useState(candidate.processMeta?.videoInterview?.meetingUrl || '');
@@ -177,11 +179,6 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor
   const [isWorking, setIsWorking] = useState(false);
 
   useEffect(() => {
-    setBalance(candidate.denbarAccount?.amount || '€900.00');
-    setFeeStatus(candidate.actionRequired?.subscription || candidate.denbarAccount?.status || '€45 Pending');
-    setSponsorCode(candidate.employer.sponsorCode || '#944135');
-    setCaseOrderId(candidate.siriCaseOrder.caseOrderId || '');
-    setEmployerName(candidate.employer.name || '');
     setMeetingUrl(candidate.processMeta?.videoInterview?.meetingUrl || '');
     setMeetingId(candidate.processMeta?.videoInterview?.meetingId || '');
     setPasscode(candidate.processMeta?.videoInterview?.passcode || '');
@@ -222,19 +219,13 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor
       setReadinessRating(5);
       setEvalNotes('');
     }
+    setRejectingDocId(null);
   }, [
     candidate.id,
     candidate.processMeta,
-    candidate.denbarAccount,
-    candidate.actionRequired,
-    candidate.employer,
-    candidate.siriCaseOrder,
     adminCrmMetadata,
     actor,
   ]);
-
-  const receipt = candidate.documents.find((document) => document.category === 'subscription_receipt');
-  const transaction = receipt?.transactionDetails || candidate.processMeta?.serviceFeeTransaction;
 
   const runAction = async (action: () => Promise<void>, successMessage: string) => {
     setIsWorking(true);
@@ -248,41 +239,29 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor
     }
   };
 
-  const saveFinancials = () =>
-    runAction(
-      () =>
-        updateCandidateAgencyDetails(
-          candidate.id,
-          {
-            balance,
-            status: feeStatus,
-            sponsorCode,
-            caseOrderId,
-            employerName,
-          },
-          actor
-        ),
-      'Financial & employer account details saved successfully.'
-    );
-
-  const previewReceipt = async () => {
-    if (!receipt?.storagePath) return;
+  const openSignedStorageFile = async (storagePath?: string) => {
+    if (!storagePath) return;
     const opened = window.open('about:blank', '_blank');
-    const url = await getSignedDocumentUrl(receipt.storagePath);
+    const url = await getSignedDocumentUrl(storagePath);
     if (opened) opened.location.href = url;
   };
 
-  const approveReceipt = () =>
+  const handleApproveDispatched = (doc: DocumentRecord) =>
     runAction(
-      () => reviewServiceFeeReceipt(candidate.id, true, undefined, actor),
-      'Receipt approved as €45 Paid & Verified. Candidate notified.'
+      () => reviewDispatchedDocument(candidate.id, doc.id, true, '', actor),
+      `Approved "${doc.title}" & notified candidate.`
     );
 
-  const rejectReceipt = () =>
-    runAction(
-      () => reviewServiceFeeReceipt(candidate.id, false, rejectReceiptReason, actor),
-      'Receipt returned for correction with notice.'
-    );
+  const handleConfirmRejectDispatched = (doc: DocumentRecord) => {
+    if (!rejectReasonText.trim()) {
+      showToast('Please enter a reason for requesting re-upload.', 'error');
+      return;
+    }
+    void runAction(async () => {
+      await reviewDispatchedDocument(candidate.id, doc.id, false, rejectReasonText.trim(), actor);
+      setRejectingDocId(null);
+    }, `Requested correction for "${doc.title}". Candidate notified.`);
+  };
 
   const saveInterview = () => {
     if (!meetingUrl.startsWith('https://') || !interviewAt) {
@@ -347,7 +326,7 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({ candidate, actor
       await sendCandidateNotification(candidate.id, noticeTitle.trim(), noticeMessage.trim(), actor);
       if (whatsappWindow && phone) {
         whatsappWindow.location.href = `https://wa.me/${phone}?text=${encodeURIComponent(
-          `🇩🇰 SIRI Official Update · ${candidate.name}\n\n*${noticeTitle.trim()}*\n${noticeMessage.trim()}\n\nCandidate Portal: https://denmarkrecruiter.netlify.app/`
+          `🇩🇰 Official Update · ${candidate.name}\n\n*${noticeTitle.trim()}*\n${noticeMessage.trim()}\n\nCandidate Portal: https://denmarkrecruiter.netlify.app/`
         )}`;
       }
     }, 'Official notification sent to candidate portal and WhatsApp.');
@@ -378,7 +357,7 @@ Please log in to complete your KYC declaration and review official documents.`;
     showToast('Copied WhatsApp Welcome & Login Card to clipboard!', 'success');
   };
 
-  const showFinancial = activeTab === 'all' || activeTab === 'financial';
+  const showDispatched = activeTab === 'all' || activeTab === 'dispatched';
   const showInterviews = activeTab === 'all' || activeTab === 'interviews';
   const showCrm = activeTab === 'all' || activeTab === 'overview';
 
@@ -441,190 +420,294 @@ Please log in to complete your KYC declaration and review official documents.`;
     }
   };
 
+  const dispatchedDocuments = candidate.documents.filter(
+    (d) => d.category === 'admin_dispatched' || d.isDispatchedByAdmin
+  );
+
   return (
     <div className="space-y-6">
-      {/* Tab 3: Financial & Subscription Receipt Verification Manager */}
-      {showFinancial && (
-        <div className="space-y-6">
-          <section className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/60 p-6 shadow-sm backdrop-blur-sm">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-white/[0.08] pb-3">
+      {/* Tab 3: Dispatched Docs & Payments Center */}
+      {showDispatched && (
+        <div className="space-y-4">
+          <section className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/80 p-5 sm:p-6 shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-white/[0.08] pb-4">
               <div>
-                <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
-                  <DollarSign className="w-4 h-4 text-emerald-500" />
-                  <span>Sponsoring Employer &amp; Relocation Account Setup</span>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileCheck className="w-4 h-4 text-emerald-500" />
+                  <span>Dispatched Documents &amp; Payment Requests ({dispatchedDocuments.length})</span>
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Set candidate relocation balance, SIRI case order, and employer registry details.
+                  Dispatch contracts, offer letters, or fee invoices; inspect candidate signed copies &amp; receipts; approve or request re-upload.
                 </p>
               </div>
-              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                {feeStatus}
-              </span>
-            </div>
-
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Denbar Sponsored Relocation Balance
-                <input value={balance} onChange={(e) => setBalance(e.target.value)} className={inputClass} />
-              </label>
-              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Subscription Fee Status
-                <select value={feeStatus} onChange={(e) => setFeeStatus(e.target.value)} className={inputClass}>
-                  <option value="€45 Pending">€45 Pending</option>
-                  <option value="€45 Paid & Verified">€45 Paid &amp; Verified</option>
-                  <option value="€45 Rejected (Action Required)">€45 Rejected (Action Required)</option>
-                  <option value="Waived / Fully Sponsored">Waived / Fully Sponsored</option>
-                </select>
-              </label>
-              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Sponsor Registry Code
-                <input value={sponsorCode} onChange={(e) => setSponsorCode(e.target.value)} className={inputClass} />
-              </label>
-              <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                SIRI Case Order ID
-                <input value={caseOrderId} onChange={(e) => setCaseOrderId(e.target.value)} className={inputClass} />
-              </label>
-              <label className="sm:col-span-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Sponsoring Employer Name
-                <input value={employerName} onChange={(e) => setEmployerName(e.target.value)} className={inputClass} />
-              </label>
-            </div>
-
-            <button
-              type="button"
-              disabled={isWorking}
-              onClick={saveFinancials}
-              className="mt-4 w-full rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white border border-transparent dark:border-white/10 px-4 py-2.5 text-xs font-bold transition-all shadow-sm disabled:opacity-50"
-            >
-              Save Financial &amp; Account Details
-            </button>
-          </section>
-
-          {/* Uploaded Receipt Details & Verification */}
-          <section className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/60 p-6 shadow-sm backdrop-blur-sm space-y-4">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-white/[0.08] pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-sky-500" />
-                  <span>Subscription Fee Receipt Audit</span>
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Verify statutory €45 candidate synchronization receipt and payment proof.
-                </p>
-              </div>
-              {receipt?.storagePath && (
+              {onOpenDispatchModal && (
                 <button
                   type="button"
-                  onClick={() => void previewReceipt()}
-                  className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
+                  onClick={onOpenDispatchModal}
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 shrink-0 transition-colors"
                 >
-                  <span>Inspect Receipt File</span>
-                  <span>↗</span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>+ Dispatch Document / Request</span>
                 </button>
               )}
             </div>
 
-            {receipt ? (
-              <div className="space-y-4">
-                {transaction ? (
-                  <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-slate-50 dark:bg-slate-950/60 p-4 rounded-xl border border-slate-200 dark:border-white/[0.06]">
-                    <div>
-                      <dt className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider">Amount Paid</dt>
-                      <dd className="font-bold text-slate-900 dark:text-white text-sm mt-0.5">{transaction.amount}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider">Channel / Method</dt>
-                      <dd className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{transaction.method}</dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider">Transaction Ref ID</dt>
-                      <dd className="font-mono font-bold text-emerald-600 dark:text-emerald-400 break-all mt-0.5">
-                        {transaction.transactionId}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider">Payment Date</dt>
-                      <dd className="font-semibold text-slate-800 dark:text-slate-200 mt-0.5">{transaction.paymentDate}</dd>
-                    </div>
-                    {transaction.remarks && (
-                      <div className="sm:col-span-2 lg:col-span-4 pt-2 border-t border-slate-200 dark:border-white/[0.06]">
-                        <dt className="text-slate-500 dark:text-slate-400 font-semibold text-[10px] uppercase tracking-wider">Candidate Remarks</dt>
-                        <dd className="text-slate-700 dark:text-slate-300 italic mt-0.5">{transaction.remarks}</dd>
-                      </div>
-                    )}
-                  </dl>
-                ) : (
-                  <p className="text-xs text-slate-500">Receipt file uploaded without structured transaction metadata.</p>
-                )}
-
-                {receipt.status === 'pending' || receipt.status === 'rejected' ? (
-                  <div className="space-y-3 pt-2">
-                    <button
-                      type="button"
-                      disabled={isWorking}
-                      onClick={approveReceipt}
-                      className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2.5 text-xs font-bold shadow-lg shadow-emerald-950/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Approve Receipt · Mark €45 Paid &amp; Verified</span>
-                    </button>
-
-                    {/* Quick Rejection Preset Chips */}
-                    <div className="space-y-1.5 pt-1">
-                      <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider block">
-                        Quick Rejection Presets:
-                      </span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {RECEIPT_REJECTION_CHIPS.map((chip) => (
-                          <button
-                            key={chip}
-                            type="button"
-                            onClick={() => setRejectReceiptReason(chip)}
-                            className={`px-2.5 py-1 text-[10px] font-semibold rounded-lg border transition-all ${
-                              rejectReceiptReason === chip
-                                ? 'bg-red-500/20 text-red-600 dark:text-red-300 border-red-500/50'
-                                : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-white/[0.06] hover:border-red-400/40 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                          >
-                            {chip}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <input
-                      value={rejectReceiptReason}
-                      onChange={(e) => setRejectReceiptReason(e.target.value)}
-                      placeholder="Enter specific feedback for candidate..."
-                      className={inputClass}
-                    />
-
-                    <button
-                      type="button"
-                      disabled={isWorking}
-                      onClick={rejectReceipt}
-                      className="w-full rounded-xl border border-red-300 dark:border-red-500/30 hover:bg-red-50 dark:hover:bg-red-500/10 text-red-600 dark:text-red-400 px-4 py-2 text-xs font-bold transition-all"
-                    >
-                      Reject Receipt &amp; Request Correction
-                    </button>
-                  </div>
-                ) : (
-                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                    <span>Receipt Status: {receipt.status.toUpperCase()} (Approved &amp; Cleared)</span>
-                  </div>
-                )}
+            {dispatchedDocuments.length === 0 ? (
+              <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-slate-200 dark:border-white/[0.08] space-y-2">
+                <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                <div className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  No documents or payment requests dispatched yet
+                </div>
+                <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                  Use the button above to send an Employment Contract, Offer Letter, Power of Attorney, or VFS Fee Invoice directly to {candidate.name}&apos;s portal.
+                </p>
               </div>
             ) : (
-              <div className="text-center py-8 text-xs text-slate-400 border border-dashed border-slate-200 dark:border-white/[0.08] rounded-xl">
-                No subscription receipt has been uploaded by the candidate yet.
+              <div className="space-y-4">
+                {dispatchedDocuments.map((doc) => {
+                  const wfStatus =
+                    doc.workflowStatus ||
+                    (doc.status === 'verified'
+                      ? 'approved'
+                      : doc.status === 'signed_pending_review'
+                      ? 'signed'
+                      : doc.status === 'rejected'
+                      ? 'rejected'
+                      : 'dispatched');
+
+                  return (
+                    <div
+                      key={doc.id}
+                      className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all ${
+                        wfStatus === 'signed'
+                          ? 'border-emerald-400/70 bg-emerald-50/40 dark:bg-emerald-950/20'
+                          : wfStatus === 'rejected'
+                          ? 'border-red-300 dark:border-red-900/60 bg-red-50/30 dark:bg-red-950/20'
+                          : 'border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-slate-950/40'
+                      }`}
+                    >
+                      {/* Top Header Row */}
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {doc.title}
+                            </h3>
+                            {doc.paymentAmount && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800">
+                                <DollarSign className="w-3 h-3" />
+                                <span>Payment: {doc.paymentAmount}</span>
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <strong>Purpose / Instructions:</strong> {doc.purpose || doc.body}
+                          </p>
+                          <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
+                            <span>Dispatched: {doc.date}</span>
+                            {doc.transactionRef && (
+                              <>
+                                <span>&middot;</span>
+                                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                  TX Ref: {doc.transactionRef}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Status Badge */}
+                        <div className="shrink-0">
+                          {wfStatus === 'approved' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>✅ Approved</span>
+                            </span>
+                          )}
+                          {wfStatus === 'signed' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500 text-white shadow-sm animate-pulse">
+                              <span>🟢 Signed &amp; Receipt Submitted — Review Now</span>
+                            </span>
+                          )}
+                          {wfStatus === 'rejected' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800">
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>❌ Re-upload Requested</span>
+                            </span>
+                          )}
+                          {wfStatus === 'dispatched' && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                              <Clock className="w-3.5 h-3.5" />
+                              <span>⏳ Awaiting Candidate</span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {doc.rejectionReason && wfStatus === 'rejected' && (
+                        <div className="p-2.5 rounded-lg bg-red-100/70 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-xs text-red-900 dark:text-red-200">
+                          <strong>Requested Correction:</strong> {doc.rejectionReason}
+                        </div>
+                      )}
+
+                      {/* Side-by-Side 3-File Inspection Strip */}
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+                        {/* File 1: Original Sent Document */}
+                        <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                              1. Original Sent File
+                            </span>
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                              {doc.storagePath ? doc.filename : 'No binary attached'}
+                            </span>
+                          </div>
+                          {doc.storagePath && (
+                            <button
+                              type="button"
+                              onClick={() => void openSignedStorageFile(doc.storagePath)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Open</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* File 2: Candidate Signed Document */}
+                        <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                              2. Candidate Signed Copy
+                            </span>
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                              {doc.signedStoragePath
+                                ? doc.signedStoragePath.split('/').pop()
+                                : doc.signatureDataUrl
+                                ? 'Digital signature attached'
+                                : 'Not uploaded yet'}
+                            </span>
+                          </div>
+                          {doc.signedStoragePath && (
+                            <button
+                              type="button"
+                              onClick={() => void openSignedStorageFile(doc.signedStoragePath)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 shrink-0 border border-emerald-200 dark:border-emerald-800"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Inspect</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {/* File 3: Payment Receipt */}
+                        <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                              3. Payment Receipt
+                            </span>
+                            <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate block">
+                              {doc.receiptStoragePath
+                                ? doc.receiptStoragePath.split('/').pop()
+                                : doc.paymentAmount
+                                ? 'Awaiting upload'
+                                : 'Not required'}
+                            </span>
+                          </div>
+                          {doc.receiptStoragePath && (
+                            <button
+                              type="button"
+                              onClick={() => void openSignedStorageFile(doc.receiptStoragePath)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-300 text-[11px] font-bold flex items-center gap-1 shrink-0 border border-sky-200 dark:border-sky-800"
+                            >
+                              <Receipt className="w-3 h-3" />
+                              <span>Inspect</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 1-Click Approval & Correction Controls */}
+                      {wfStatus !== 'approved' && (
+                        <div className="pt-2 border-t border-slate-200/80 dark:border-white/[0.06] space-y-3">
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={isWorking}
+                              onClick={() => {
+                                setRejectingDocId(rejectingDocId === doc.id ? null : doc.id);
+                                setRejectReasonText(DISPATCH_REJECTION_CHIPS[0]);
+                              }}
+                              className="px-4 py-2 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5" />
+                              <span>❌ Request Correction / Re-upload</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isWorking}
+                              onClick={() => handleApproveDispatched(doc)}
+                              className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>✅ Approve Signed Doc &amp; Receipt</span>
+                            </button>
+                          </div>
+
+                          {/* Inline Rejection Prompt */}
+                          {rejectingDocId === doc.id && (
+                            <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-red-300 dark:border-red-800/70 space-y-2.5">
+                              <div className="text-[11px] font-bold text-red-700 dark:text-red-300 uppercase">
+                                Specify Reason for Correction / Re-upload:
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {DISPATCH_REJECTION_CHIPS.map((chip) => (
+                                  <button
+                                    key={chip}
+                                    type="button"
+                                    onClick={() => setRejectReasonText(chip)}
+                                    className={`px-2 py-1 text-[10px] font-semibold rounded-md border transition-colors ${
+                                      rejectReasonText === chip
+                                        ? 'bg-red-100 text-red-800 border-red-400 dark:bg-red-950 dark:text-red-200'
+                                        : 'bg-slate-50 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                    }`}
+                                  >
+                                    {chip}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  value={rejectReasonText}
+                                  onChange={(e) => setRejectReasonText(e.target.value)}
+                                  placeholder="Enter exact feedback for candidate..."
+                                  className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isWorking}
+                                  onClick={() => handleConfirmRejectDispatched(doc)}
+                                  className="px-4 py-1.5 text-xs font-bold rounded-lg bg-red-600 hover:bg-red-700 text-white shadow-sm shrink-0"
+                                >
+                                  Send Request
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
         </div>
       )}
 
-      {/* Tab 4: Interviews & Notices */}
+      {/* Tab 4: Interviews & Support */}
       {showInterviews && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
@@ -913,7 +996,6 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
             </div>
 
-            {/* Chat messages */}
             <div className="max-h-72 overflow-y-auto space-y-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/40 border border-slate-200 dark:border-white/5">
               {!candidate.processMeta?.messages || candidate.processMeta.messages.length === 0 ? (
                 <div className="text-center py-6 text-xs text-slate-400">
@@ -952,7 +1034,6 @@ Please log in to complete your KYC declaration and review official documents.`;
               )}
             </div>
 
-            {/* Reply form */}
             <form onSubmit={handleSendChatReply} className="flex gap-2">
               <input
                 type="text"
@@ -974,54 +1055,47 @@ Please log in to complete your KYC declaration and review official documents.`;
         </div>
       )}
 
-      {/* Tab 1: Overview & CRM Tools */}
-      {showCrm && (
+      {/* Legacy Overview CRM Block (retained only if activeTab === 'all') */}
+      {showCrm && activeTab === 'all' && (
         <section className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/60 p-6 shadow-sm backdrop-blur-sm space-y-4">
           <div className="border-b border-slate-100 dark:border-white/[0.08] pb-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-500" />
               <span>Caseworker CRM Notes &amp; Priority Management</span>
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Private agency notes and prioritization visible only to coordinators and casework staff.
-            </p>
           </div>
-
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-              Dossier Priority Status
+              Priority
               <select value={priority} onChange={(e) => setPriority(e.target.value)} className={inputClass}>
                 <option value="Normal">Normal</option>
-                <option value="High Priority">High Priority 🔥</option>
-                <option value="Ready">Ready for Visa Stamp ✅</option>
-                <option value="On Hold">On Hold ⚠️</option>
+                <option value="High">High</option>
+                <option value="Urgent">Urgent</option>
               </select>
             </label>
             <label className="sm:col-span-2 block text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-              Private Coordinator Notes (Hidden from Candidate)
+              Private Coordinator Notes
               <textarea
                 rows={2}
                 value={coordinatorNotes}
                 onChange={(e) => setCoordinatorNotes(e.target.value)}
-                placeholder="e.g. Verified with employer via phone; awaiting police clearance..."
                 className={inputClass}
               />
             </label>
           </div>
-
           <div className="flex flex-wrap items-center gap-3 pt-2">
             <button
               type="button"
               disabled={isWorking}
               onClick={saveCrm}
-              className="flex-1 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white border border-transparent dark:border-white/10 px-4 py-2.5 text-xs font-bold transition-all shadow-sm"
+              className="flex-1 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white px-4 py-2.5 text-xs font-bold"
             >
               Save Internal Notes &amp; Priority
             </button>
             <button
               type="button"
               onClick={() => setIsGeneratorOpen(true)}
-              className="rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-4 py-2.5 text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-md shadow-sky-950/20"
+              className="rounded-xl bg-sky-600 hover:bg-sky-500 text-white px-4 py-2.5 text-xs font-bold flex items-center gap-1.5"
             >
               <PenTool className="w-3.5 h-3.5" />
               <span>Generate Official Contract</span>
@@ -1029,10 +1103,10 @@ Please log in to complete your KYC declaration and review official documents.`;
             <button
               type="button"
               onClick={() => void copyWelcomeSummary()}
-              className="rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/15 text-slate-800 dark:text-slate-200 px-4 py-2.5 text-xs font-bold transition-all flex items-center justify-center gap-1.5 border border-slate-200 dark:border-white/10"
+              className="rounded-xl bg-slate-100 dark:bg-white/10 text-slate-800 dark:text-slate-200 px-4 py-2.5 text-xs font-bold flex items-center gap-1.5"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span>Copy WhatsApp Welcome Card</span>
+              <span>Copy Welcome Card</span>
             </button>
           </div>
         </section>

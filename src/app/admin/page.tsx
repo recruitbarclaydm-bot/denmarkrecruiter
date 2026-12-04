@@ -13,7 +13,6 @@ import { ManualRegisterModal } from '@/components/admin/ManualRegisterModal';
 import { AdminCaseTools } from '@/components/admin/AdminCaseTools';
 import { OfficialContractGeneratorModal } from '@/components/admin/OfficialContractGeneratorModal';
 import { LightboxSplitInspectorModal, REJECTION_PRESET_CHIPS } from '@/components/admin/LightboxSplitInspectorModal';
-import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateDocumentPdf } from '@/lib/pdfGenerator';
 import { seedDipakAndNokha } from '@/lib/cloudSeeder';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
@@ -67,8 +66,8 @@ import {
   X as CloseIcon,
 } from 'lucide-react';
 
-type FunnelKey = 'all' | 'pending' | 'documents' | 'fees' | 'stage4' | 'stage56';
-type AdminTab = 'overview' | 'documents' | 'financial' | 'interviews' | 'audit';
+type FunnelKey = 'all' | 'pending' | 'documents' | 'dispatched' | 'stage4' | 'stage56';
+type AdminTab = 'overview' | 'documents' | 'dispatched' | 'interviews';
 
 export default function AdminPage() {
   const router = useRouter();
@@ -88,6 +87,7 @@ export default function AdminPage() {
     setCandidateStage,
     refreshStore,
     adminCrmMetadata,
+    saveAdminCrmMetadata,
     bulkSendNotification,
   } = usePortalStore();
   const { t } = useLanguage();
@@ -142,6 +142,11 @@ export default function AdminPage() {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [isDeletingPermanently, setIsDeletingPermanently] = useState(false);
 
+  // Overview Internal CRM Notes & Priority
+  const [crmPriority, setCrmPriority] = useState<string>('Normal');
+  const [crmNotes, setCrmNotes] = useState<string>('');
+  const [isSavingCrm, setIsSavingCrm] = useState(false);
+
   // Bulk Operations State
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<Set<string>>(new Set());
   const [isBulkNoticeModalOpen, setIsBulkNoticeModalOpen] = useState(false);
@@ -161,13 +166,19 @@ export default function AdminPage() {
     if (activeCandidate) {
       setSponsorCodeInput(activeCandidate.employer?.sponsorCode || '#944135');
       setCaseOrderIdInput(activeCandidate.siriCaseOrder?.caseOrderId || `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`);
-      if (activeCandidate.documents.length > 0) {
+      const kycDocs = activeCandidate.documents.filter((d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin));
+      if (kycDocs.length > 0) {
+        setSelectedDocId(kycDocs[0].id);
+      } else if (activeCandidate.documents.length > 0) {
         setSelectedDocId(activeCandidate.documents[0].id);
       }
+      setCrmNotes(adminCrmMetadata[activeCandidate.id]?.notes || '');
+      const existingPri = adminCrmMetadata[activeCandidate.id]?.priority || 'Normal';
+      setCrmPriority(existingPri === 'High Priority' ? 'High' : existingPri === 'On Hold' ? 'Urgent' : existingPri);
       setZoomLevel(100);
       setRotationAngle(0);
     }
-  }, [selectedCandidateId, activeCandidate?.id]);
+  }, [selectedCandidateId, activeCandidate?.id, adminCrmMetadata]);
 
   const needsSeed = ['dk3430143@gmail.com', 'madanadhikari65@gmail.com'].some(
     (email) => !candidates.some((candidate) => candidate.email.toLowerCase() === email)
@@ -175,8 +186,16 @@ export default function AdminPage() {
 
   if (!isAuthInitialized || !isInitialized || !user || user.role !== 'admin') return null;
 
-  // Active Document for Center Pane
-  const activeDoc = activeCandidate.documents.find((d) => d.id === selectedDocId) || activeCandidate.documents[0];
+  // Candidate KYC/Statutory documents (Tab 2) & Dispatched documents (Tab 3)
+  const candidateKycDocs = activeCandidate.documents.filter(
+    (d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin)
+  );
+  const dispatchedDocs = activeCandidate.documents.filter(
+    (d) => d.category === 'admin_dispatched' || d.isDispatchedByAdmin
+  );
+
+  // Active Document for Tab 2 Center Pane
+  const activeDoc = candidateKycDocs.find((d) => d.id === selectedDocId) || candidateKycDocs[0];
   const extendedKyc = activeCandidate.extendedKyc || {};
 
   // Candidates filtering
@@ -192,8 +211,8 @@ export default function AdminPage() {
     if (!matchesSearch) return false;
 
     if (activeFunnel === 'pending' && !(c.accountStatus === 'pending_approval' || c.kycStatus === 'submitted' || c.kycStatus === 'pending')) return false;
-    if (activeFunnel === 'documents' && !c.documents.some((document) => document.status === 'pending' || document.status === 'signed_pending_review')) return false;
-    if (activeFunnel === 'fees' && !`${c.actionRequired?.subscription || c.denbarAccount?.status || ''}`.toLowerCase().match(/pending|submitted|review|rejected/)) return false;
+    if (activeFunnel === 'documents' && !c.documents.some((document) => !(document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && (document.status === 'pending' || document.status === 'signed_pending_review'))) return false;
+    if (activeFunnel === 'dispatched' && !c.documents.some((document) => (document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && document.status === 'signed_pending_review')) return false;
     if (activeFunnel === 'stage4' && c.currentStage !== 4) return false;
     if (activeFunnel === 'stage56' && c.currentStage < 5) return false;
 
@@ -241,18 +260,13 @@ export default function AdminPage() {
     const isPending =
       c.accountStatus === 'pending_approval' ||
       c.kycStatus === 'submitted' ||
-      c.documents.some((d) => d.status === 'pending' || d.status === 'signed_pending_review') ||
-      /pending|submitted/i.test(c.actionRequired?.subscription || c.denbarAccount?.status || '');
+      c.documents.some((d) => d.status === 'pending' || d.status === 'signed_pending_review');
 
     if (!isPending) return null;
 
     const timestamps: number[] = [];
     if (c.createdAt) {
       const t = new Date(c.createdAt).getTime();
-      if (!isNaN(t)) timestamps.push(t);
-    }
-    if (c.processMeta?.serviceFeeTransaction?.submittedAt) {
-      const t = new Date(c.processMeta.serviceFeeTransaction.submittedAt).getTime();
       if (!isNaN(t)) timestamps.push(t);
     }
     c.documents.forEach((d) => {
@@ -334,7 +348,7 @@ export default function AdminPage() {
     if (selected.length === 0) return;
     const quote = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
     const rows = [
-      ['Name', 'Email', 'Phone', 'Passport Number', 'Scheme', 'Stage', 'Account Status', 'KYC Status', 'Relocation Balance', 'Case Order ID', 'Sponsor Code'],
+      ['Name', 'Email', 'Phone', 'Passport Number', 'Scheme', 'Stage', 'Account Status', 'KYC Status', 'Case Order ID', 'Sponsor Code'],
       ...selected.map((c) => [
         c.name,
         c.email,
@@ -344,7 +358,6 @@ export default function AdminPage() {
         c.currentStage,
         c.accountStatus,
         c.kycStatus,
-        c.denbarAccount?.amount || '',
         c.siriCaseOrder?.caseOrderId || '',
         c.employer?.sponsorCode || '',
       ]),
@@ -357,6 +370,22 @@ export default function AdminPage() {
     link.click();
     URL.revokeObjectURL(url);
     showToast(`Exported CSV for ${selected.length} selected candidates.`, 'success');
+  };
+
+  // Overview CRM Save Handler
+  const handleSaveOverviewCrm = async () => {
+    setIsSavingCrm(true);
+    try {
+      await saveAdminCrmMetadata(activeCandidate.id, {
+        notes: crmNotes.trim(),
+        priority: (crmPriority as any) || 'Normal',
+      });
+      showToast('Internal CRM notes & priority saved.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to save CRM notes.', 'error');
+    } finally {
+      setIsSavingCrm(false);
+    }
   };
 
   // Action Handlers
@@ -551,7 +580,7 @@ Please log in to complete your KYC declaration and review official documents.`;
         `Mother's Name:          ${extendedKyc.mother_name || 'N/A'}`,
         `Gender:                 ${extendedKyc.gender || 'N/A'}`,
         `Marital Status:         ${extendedKyc.marital_status || 'N/A'}`,
-        `Citizenship / Nagarikta:${extendedKyc.citizenship_number || 'N/A'}`,
+        `Citizenship No.:        ${extendedKyc.citizenship_number || 'N/A'}`,
         `National ID (NIN):      ${extendedKyc.national_id_nin || 'N/A'}`,
         `Passport Issue Date:    ${extendedKyc.passport_issue_date || 'N/A'}`,
         `Passport Issue Place:   ${extendedKyc.passport_issue_place || 'N/A'}`,
@@ -571,19 +600,11 @@ Please log in to complete your KYC declaration and review official documents.`;
         `Visa Placement Scheme:  ${activeCandidate.jobTitle}`,
         `Monthly Salary / Hours: ${activeCandidate.employer?.monthlySalary || '28,500 DKK'} / ${activeCandidate.employer?.workingHours || '37 hrs/week'}`,
         `SIRI Case Order ID:     ${activeCandidate.siriCaseOrder?.caseOrderId || 'Assigned'}`,
-        `Statutory Fee Status:   ${activeCandidate.siriCaseOrder?.feeStatus?.toUpperCase() || 'PAID'} (${activeCandidate.siriCaseOrder?.statutoryFee || '3,425 DKK'})`,
         `VFS Biometrics Ref:     ${activeCandidate.vfsAppointment?.refNumber || 'N/A'}`,
         `VFS Center Location:    ${activeCandidate.vfsAppointment?.centerName || 'VFS Global Kathmandu'} (${activeCandidate.vfsAppointment?.appointmentDate || 'Confirmed'})`,
         '',
         '-------------------------------------------------------------------------',
-        '4. FINANCIALS & DENBAR ACCOUNT',
-        '-------------------------------------------------------------------------',
-        `Denbar Account Balance: ${activeCandidate.denbarAccount?.amount || '€0.00'}`,
-        `Denbar Account Status:  ${activeCandidate.denbarAccount?.status || 'N/A'}`,
-        `Subscription Status:    ${activeCandidate.actionRequired?.subscription || 'N/A'}`,
-        '',
-        '-------------------------------------------------------------------------',
-        '5. UPLOADED & DISPATCHED DOSSIER DOCUMENTS',
+        '4. UPLOADED & DISPATCHED DOSSIER DOCUMENTS',
         '-------------------------------------------------------------------------',
         ...activeCandidate.documents.map((doc, idx) =>
           `[${idx + 1}] ${doc.title} | Category: ${doc.category || 'General'} | Status: ${doc.status.toUpperCase()} | Authority: ${doc.authority} | Doc ID: ${doc.docId} | File: ${doc.filename}`
@@ -744,8 +765,8 @@ Please log in to complete your KYC declaration and review official documents.`;
   const funnelCounts: Record<FunnelKey, number> = {
     all: candidates.length,
     pending: candidates.filter((candidate) => candidate.accountStatus === 'pending_approval' || candidate.kycStatus === 'submitted' || candidate.kycStatus === 'pending').length,
-    documents: candidates.filter((candidate) => candidate.documents.some((document) => document.status === 'pending' || document.status === 'signed_pending_review')).length,
-    fees: candidates.filter((candidate) => /pending|submitted|review|rejected/i.test(candidate.actionRequired?.subscription || candidate.denbarAccount?.status || '')).length,
+    documents: candidates.filter((candidate) => candidate.documents.some((document) => !(document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && (document.status === 'pending' || document.status === 'signed_pending_review'))).length,
+    dispatched: candidates.filter((candidate) => candidate.documents.some((document) => (document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && document.status === 'signed_pending_review')).length,
     stage4: candidates.filter((candidate) => candidate.currentStage === 4).length,
     stage56: candidates.filter((candidate) => candidate.currentStage >= 5).length,
   };
@@ -753,14 +774,13 @@ Please log in to complete your KYC declaration and review official documents.`;
   const exportQueueCsv = () => {
     const quote = (value: string | number) => `"${String(value).replace(/"/g, '""')}"`;
     const rows = [
-      ['Name', 'Email', 'Stage', 'Account status', 'KYC status', 'Service fee status', 'Employer', 'Sponsor reference', 'Case reference'],
+      ['Name', 'Email', 'Stage', 'Account status', 'KYC status', 'Employer', 'Sponsor reference', 'Case reference'],
       ...filteredCandidates.map((candidate) => [
         candidate.name,
         candidate.email,
         candidate.currentStage,
         candidate.accountStatus,
         candidate.kycStatus,
-        candidate.actionRequired?.subscription || candidate.denbarAccount?.status || '',
         candidate.employer.name,
         candidate.employer.sponsorCode,
         candidate.siriCaseOrder.caseOrderId,
@@ -852,7 +872,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                 ['all', 'All', funnelCounts.all],
                 ['pending', 'KYC Review', funnelCounts.pending],
                 ['documents', 'Docs Pending', funnelCounts.documents],
-                ['fees', 'Receipts', funnelCounts.fees],
+                ['dispatched', 'Signed / Review', funnelCounts.dispatched],
                 ['stage4', 'Stage 4 Zoom', funnelCounts.stage4],
                 ['stage56', 'Ready (5/6)', funnelCounts.stage56],
               ] as [FunnelKey, string, number][]).map(([key, label, count]) => {
@@ -1427,14 +1447,13 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
             </div>
 
-            {/* 2. Horizontal SaaS Tabs Navigation */}
+            {/* 2. Horizontal SaaS Tabs Navigation (4 Focused Tabs) */}
             <div className="flex items-center gap-2 border-b border-slate-200 dark:border-white/[0.08] overflow-x-auto pb-1">
               {([
-                ['overview', 'Overview & KYC', activeCandidate.kycStatus === 'submitted' || activeCandidate.accountStatus === 'pending_approval'],
-                ['documents', 'Documents & Vault', activeCandidate.documents.filter((d) => d.status === 'pending' || d.status === 'signed_pending_review').length],
-                ['financial', 'Payments & Financial', /pending|submitted|review/i.test(activeCandidate.actionRequired?.subscription || activeCandidate.denbarAccount?.status || '')],
-                ['interviews', 'Interviews & Notices', activeCandidate.processMeta?.messages?.filter((m) => (m.sender === 'candidate' || m.senderRole === 'candidate') && !m.read).length || false],
-                ['audit', 'Audit Log & Account', false],
+                ['overview', '1. Overview & KYC', activeCandidate.kycStatus === 'submitted' || activeCandidate.accountStatus === 'pending_approval'],
+                ['documents', `2. Candidate Documents (${candidateKycDocs.length})`, candidateKycDocs.filter((d) => d.status === 'pending' || d.status === 'signed_pending_review').length],
+                ['dispatched', '3. Dispatched Docs & Payments', dispatchedDocs.filter((d) => d.status === 'signed_pending_review').length],
+                ['interviews', '4. Interviews, Support & Account', activeCandidate.processMeta?.messages?.filter((m) => (m.sender === 'candidate' || m.senderRole === 'candidate') && !m.read).length || false],
               ] as [AdminTab, string, boolean | number][]).map(([tabKey, tabTitle, badge]) => {
                 const isCurrent = activeTab === tabKey;
                 return (
@@ -1467,158 +1486,105 @@ Please log in to complete your KYC declaration and review official documents.`;
             </div>
 
             {/* 3. Tab Contents */}
-            {/* TAB 1: OVERVIEW & KYC */}
+            {/* TAB 1: OVERVIEW & KYC (Streamlined CSS Grid Layout) */}
             {activeTab === 'overview' && (
-              <div className="space-y-4 animate-fade-in">
-                {/* Account Approval Action Banner (if pending) */}
-                {activeCandidate.accountStatus !== 'approved' && (
-                  <div className="p-4 rounded-2xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 space-y-3">
-                    <div className="flex items-center justify-between">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-in">
+                {/* Top Banner (lg:col-span-3): Compact Single-Row Account Verification */}
+                <div className="lg:col-span-3 rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/90 p-4 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className={`p-2 rounded-xl ${
+                      activeCandidate.accountStatus === 'approved'
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                    }`}>
+                      {activeCandidate.accountStatus === 'approved' ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                    </span>
+                    <div>
                       <div className="flex items-center gap-2">
-                        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
-                        <div>
-                          <h3 className="text-xs font-bold text-amber-900 dark:text-amber-200 uppercase tracking-wider">
-                            Applicant Awaiting Account Verification &amp; Portal Unlock
-                          </h3>
-                          <p className="text-[11px] text-amber-800 dark:text-amber-300">
-                            {activeCandidate.name} has submitted self-registration. Assign sponsor code &amp; case order to approve.
-                          </p>
-                        </div>
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
+                          Account Verification
+                        </h3>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                          activeCandidate.accountStatus === 'approved'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : activeCandidate.accountStatus === 'pending_approval'
+                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                            : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                        }`}>
+                          {activeCandidate.accountStatus === 'rejected' ? 'On Hold' : activeCandidate.accountStatus.replace('_', ' ')}
+                        </span>
                       </div>
                     </div>
+                  </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 uppercase">
-                          Sponsor Code
-                        </label>
-                        <input
-                          type="text"
-                          value={sponsorCodeInput}
-                          onChange={(e) => setSponsorCodeInput(e.target.value)}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 font-mono bg-white dark:bg-slate-800"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold text-slate-600 dark:text-slate-300 uppercase">
-                          SIRI Case Order ID
-                        </label>
-                        <input
-                          type="text"
-                          value={caseOrderIdInput}
-                          onChange={(e) => setCaseOrderIdInput(e.target.value)}
-                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 font-mono bg-white dark:bg-slate-800"
-                        />
-                      </div>
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 xl:justify-end">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">Sponsor:</span>
+                      <input
+                        type="text"
+                        value={sponsorCodeInput}
+                        onChange={(e) => setSponsorCodeInput(e.target.value)}
+                        placeholder="#944135"
+                        className="w-full sm:w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">Case ID:</span>
+                      <input
+                        type="text"
+                        value={caseOrderIdInput}
+                        onChange={(e) => setCaseOrderIdInput(e.target.value)}
+                        placeholder="SB6-..."
+                        className="w-full sm:w-40 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
+                      />
                     </div>
 
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => setIsRejectAccountModalOpen(true)}
-                        className="px-3 py-1.5 text-xs font-bold rounded-lg border border-red-300 bg-white dark:bg-slate-800 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50"
-                      >
-                        Reject Registration
-                      </button>
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={handleApproveAccount}
-                        className="px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5"
-                      >
-                        <Unlock className="w-3.5 h-3.5" />
-                        <span>Approve Account &amp; Unlock Portal</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* KYC Clearance Status Banner */}
-                <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-white/[0.08] pb-3">
-                    <div className="flex items-center gap-2">
-                      <span className="p-1.5 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400">
-                        <UserCheck className="w-4 h-4" />
-                      </span>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                            Identity &amp; Biometric KYC Verification
-                          </h3>
-                          <span
-                            className={`text-[9px] font-bold px-2 py-0.5 rounded-md uppercase ${
-                              activeCandidate.kycStatus === 'verified'
-                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                : activeCandidate.kycStatus === 'submitted'
-                                ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                                : activeCandidate.kycStatus === 'rejected'
-                                ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            {activeCandidate.kycStatus}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          Submitted Profile &middot; Active Registration
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={handleApproveKyc}
-                        className="py-1.5 px-3 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors"
+                        className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors"
                       >
                         <Check className="w-3.5 h-3.5" />
-                        <span>Approve KYC</span>
+                        <span>Approve Account</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setIsRejectKycModalOpen(true)}
-                        className="py-1.5 px-3 text-xs font-bold rounded-lg border border-red-300 bg-white dark:bg-slate-800 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                        onClick={() => activeCandidate.accountStatus === 'approved' ? setIsHoldModalOpen(true) : setIsRejectAccountModalOpen(true)}
+                        className="px-3.5 py-1.5 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-1.5 transition-colors"
                       >
-                        Flag / Reject
+                        <PauseCircle className="w-3.5 h-3.5" />
+                        <span>Hold</span>
                       </button>
                     </div>
                   </div>
-
-                  {/* Rejection / Correction Preset Chips */}
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase">Presets:</span>
-                    {['Blurry / Unreadable Scan', 'All 4 Corners Must Be Visible', 'Name / DOB Mismatch', 'Europass CV Format Required', 'Unverifiable Transaction Reference'].map((reason) => (
-                      <button
-                        key={reason}
-                        type="button"
-                        onClick={() => {
-                          setKycRejectionNote(reason);
-                          setIsRejectKycModalOpen(true);
-                        }}
-                        className="rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-white/20 transition-colors"
-                      >
-                        {reason}
-                      </button>
-                    ))}
-                  </div>
-
-                  {activeCandidate.kycNote && (
-                    <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                      <strong>Caseworker Note:</strong> {activeCandidate.kycNote}
-                    </div>
-                  )}
                 </div>
 
-                {/* Structured Dossier Data Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* Card 1: Personal & Biometric KYC */}
-                  <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-2">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                        Personal &amp; Statutory Identity
+                {/* Left Card (lg:col-span-1): Identity & KYC */}
+                <div className="lg:col-span-1 bg-white dark:bg-slate-900/90 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-4 flex flex-col justify-between">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-3">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
+                        <UserCheck className="w-4 h-4 text-blue-500" />
+                        <span>Identity &amp; KYC</span>
                       </h4>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase ${
+                          activeCandidate.kycStatus === 'verified'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            : activeCandidate.kycStatus === 'submitted'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                            : activeCandidate.kycStatus === 'rejected'
+                            ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {activeCandidate.kycStatus}
+                      </span>
                     </div>
 
-                    <div className="flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 border border-slate-200/60 dark:border-white/5">
+                    {/* Biometric Avatar + Primary Identity */}
+                    <div className="flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 border border-slate-200/60 dark:border-white/5">
                       <div className="h-16 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-900">
                         {activeCandidate.avatarUrl ? (
                           <img src={activeCandidate.avatarUrl} alt={`${activeCandidate.name} biometric avatar`} className="h-full w-full object-cover" />
@@ -1627,82 +1593,244 @@ Please log in to complete your KYC declaration and review official documents.`;
                         )}
                       </div>
                       <div className="min-w-0">
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Biometric Avatar</span>
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{activeCandidate.name}</span>
-                        <div className="text-[10px] text-slate-500 font-mono mt-0.5">{activeCandidate.passportNumber}</div>
+                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{activeCandidate.name}</div>
+                        <div className="text-xs text-slate-500 font-mono mt-0.5">{activeCandidate.passportNumber}</div>
+                        <div className="text-[11px] text-slate-400 truncate mt-0.5">{activeCandidate.email}</div>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Date of Birth</span><span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.dob}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Nationality</span><span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.nationality}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Passport Expiry</span><span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.passportExpiry || '2033-04-18'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Contact Mobile</span><span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.phone}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Father&apos;s Name</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.father_name || 'N/A'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Mother&apos;s Name</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.mother_name || 'N/A'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Gender</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.gender || 'N/A'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Marital Status</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.marital_status || 'N/A'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Citizenship / Nagarikta</span><span className="font-mono text-slate-700 dark:text-slate-300">{extendedKyc.citizenship_number || 'N/A'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">NIN</span><span className="font-mono text-slate-700 dark:text-slate-300">{extendedKyc.national_id_nin || 'N/A'}</span></div>
-                      <div className="col-span-2"><span className="text-[9px] text-slate-400 uppercase block font-semibold">Permanent Address</span><span className="text-slate-700 dark:text-slate-300">{activeCandidate.permanentAddress || 'N/A'}</span></div>
+                    {/* Statutory Identity Fields */}
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Date of Birth</span>
+                        <span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.dob || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Nationality</span>
+                        <span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.nationality || 'Nepalese'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Passport Expiry</span>
+                        <span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.passportExpiry || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Citizenship No.</span>
+                        <span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{extendedKyc.citizenship_number || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Mobile Phone</span>
+                        <span className="font-mono text-slate-700 dark:text-slate-300">{activeCandidate.phone || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">National ID / NIN</span>
+                        <span className="font-mono text-slate-700 dark:text-slate-300">{extendedKyc.national_id_nin || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Father&apos;s Name</span>
+                        <span className="text-slate-700 dark:text-slate-300">{extendedKyc.father_name || 'N/A'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Mother&apos;s Name</span>
+                        <span className="text-slate-700 dark:text-slate-300">{extendedKyc.mother_name || 'N/A'}</span>
+                      </div>
+                      <div className="col-span-2">
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Permanent Address</span>
+                        <span className="text-slate-700 dark:text-slate-300">{activeCandidate.permanentAddress || 'N/A'}</span>
+                      </div>
+                    </div>
+
+                    {activeCandidate.kycNote && (
+                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
+                        <strong>KYC Note:</strong> {activeCandidate.kycNote}
+                      </div>
+                    )}
+
+                    {/* Preset Rejection Chips */}
+                    <div className="space-y-1.5 pt-1">
+                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Quick Rejection Presets:</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {['Blurry ID', 'Expired Passport', 'Europass CV Required', 'Name / DOB Mismatch'].map((reason) => (
+                          <button
+                            key={reason}
+                            type="button"
+                            onClick={() => {
+                              setKycRejectionNote(reason);
+                              setIsRejectKycModalOpen(true);
+                            }}
+                            className="rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-red-300 dark:hover:border-red-500/40 transition-colors"
+                          >
+                            {reason}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Card 2: Employment & Sponsorship */}
-                  <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-2">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                        Sponsorship &amp; Consular Case
+                  {/* Approve KYC / Flag Reject Buttons */}
+                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100 dark:border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={handleApproveKyc}
+                      className="py-2 px-3 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Approve KYC</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsRejectKycModalOpen(true)}
+                      className="py-2 px-3 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Flag / Reject</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Right Card (lg:col-span-2): Employer Sponsorship & Internal Notes */}
+                <div className="lg:col-span-2 bg-white dark:bg-slate-900/90 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-5 flex flex-col justify-between">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-3">
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
+                        <Building2 className="w-4 h-4 text-emerald-500" />
+                        <span>Employer Sponsorship &amp; Internal CRM Notes</span>
                       </h4>
+                      <button
+                        type="button"
+                        onClick={() => setIsContractGeneratorOpen(true)}
+                        className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
+                      >
+                        <PenTool className="w-3 h-3" />
+                        <span>Generate Contract</span>
+                      </button>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-2 text-xs">
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Assigned Employer</span><span className="font-bold text-slate-800 dark:text-slate-200">{activeCandidate.employer?.name || 'AgroNord A/S'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Sponsor Code</span><span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">{activeCandidate.employer?.sponsorCode || '#944135'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Visa Scheme</span><span className="text-slate-800 dark:text-slate-200">{activeCandidate.jobTitle}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">SIRI Case Order ID</span><span className="font-mono text-slate-800 dark:text-slate-200">{activeCandidate.siriCaseOrder?.caseOrderId}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Education Level</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.education_level || 'Vocational Certificate'}</span></div>
-                      <div><span className="text-[9px] text-slate-400 uppercase block font-semibold">Work Experience</span><span className="text-slate-700 dark:text-slate-300">{extendedKyc.work_experience_years ? `${extendedKyc.work_experience_years} years` : '3+ years'}</span></div>
-                      <div className="col-span-2">
-                        <span className="text-[9px] text-slate-400 uppercase block font-semibold">Work Experience / Skills</span>
-                        <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug mt-0.5">
-                          {activeCandidate.workExperienceSummary || 'Certified field agriculturist with greenhouse & seasonal harvesting qualifications.'}
+                    {/* Employer & Scheme Details Grid */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs bg-slate-50 dark:bg-slate-950/40 p-4 rounded-xl border border-slate-200/70 dark:border-white/[0.06]">
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Assigned Employer</span>
+                        <span className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 block">
+                          {activeCandidate.employer?.name || 'AgroNord A/S'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Sponsor Code</span>
+                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
+                          {activeCandidate.employer?.sponsorCode || '#944135'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">SIRI Case Order ID</span>
+                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
+                          {activeCandidate.siriCaseOrder?.caseOrderId || 'Pending'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Visa Placement Scheme</span>
+                        <span className="text-slate-800 dark:text-slate-200 font-medium mt-0.5 block">
+                          {activeCandidate.jobTitle}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Education Level</span>
+                        <span className="text-slate-700 dark:text-slate-300 mt-0.5 block">
+                          {extendedKyc.education_level || 'Vocational Certificate'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Relevant Experience</span>
+                        <span className="text-slate-700 dark:text-slate-300 mt-0.5 block">
+                          {extendedKyc.work_experience_years ? `${extendedKyc.work_experience_years} years` : '3+ years'}
+                        </span>
+                      </div>
+                      <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-200/60 dark:border-white/[0.06]">
+                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Work Experience &amp; Skills Summary</span>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
+                          {extendedKyc.work_skills_summary || activeCandidate.workExperienceSummary || 'Certified field agriculturist with greenhouse & seasonal harvesting qualifications.'}
                         </p>
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-100 dark:border-white/[0.08]">
-                      <PrivateDossierSummary candidate={activeCandidate} />
+                    {/* Internal Coordinator CRM Notes & Priority */}
+                    <div className="space-y-3 pt-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                          Dossier Priority
+                          <select
+                            value={crmPriority}
+                            onChange={(e) => setCrmPriority(e.target.value)}
+                            className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-emerald-500 focus:outline-none"
+                          >
+                            <option value="Normal">Normal</option>
+                            <option value="High">High</option>
+                            <option value="Urgent">Urgent</option>
+                          </select>
+                        </label>
+                        <div className="sm:col-span-2 flex items-end justify-end">
+                          <span className="text-[11px] text-slate-400">
+                            Internal CRM notes are visible only to coordinators and agency staff.
+                          </span>
+                        </div>
+                      </div>
+
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                        Internal Coordinator CRM Notes
+                        <textarea
+                          rows={4}
+                          value={crmNotes}
+                          onChange={(e) => setCrmNotes(e.target.value)}
+                          placeholder="Enter private caseworker verification logs, employer phone check notes, or next follow-up reminders..."
+                          className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-xs text-slate-900 dark:text-slate-100 focus:border-emerald-500 focus:outline-none"
+                        />
+                      </label>
                     </div>
                   </div>
-                </div>
 
-                {/* Sub-tools for Overview */}
-                <AdminCaseTools candidate={activeCandidate} actor={user.name} activeTab="overview" />
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => void copyCandidateCard(activeCandidate)}
+                      className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy WhatsApp Card</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSavingCrm}
+                      onClick={() => void handleSaveOverviewCrm()}
+                      className="px-5 py-2 text-xs font-bold rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>{isSavingCrm ? 'Saving CRM...' : 'Quick-Save CRM Notes & Priority'}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 
-            {/* TAB 2: DOCUMENTS & VAULT */}
+            {/* TAB 2: CANDIDATE DOCUMENTS (KYC / STATUTORY FILES) */}
             {activeTab === 'documents' && (
               <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-4 animate-fade-in">
                 <div className="flex flex-col md:flex-row gap-4 items-start">
-                  {/* Sub-pane A: Documents List */}
+                  {/* Sub-pane A: Candidate Documents List */}
                   <div className="w-full md:w-80 shrink-0 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 dark:border-white/[0.08] pr-0 md:pr-4 pb-4 md:pb-0">
                     <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-white/[0.08]">
                       <span className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                        Document Vault ({activeCandidate.documents.length})
+                        Candidate KYC Files ({candidateKycDocs.length})
                       </span>
                       <button
                         type="button"
                         onClick={() => setIsDispatchModalOpen(true)}
-                        className="text-[10px] font-bold text-brand-primary hover:underline"
+                        className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
                       >
-                        + Upload / Dispatch
+                        + Dispatch Doc
                       </button>
                     </div>
 
                     <div className="space-y-1.5 max-h-[550px] overflow-y-auto pr-1 custom-scrollbar">
-                      {activeCandidate.documents.map((d) => {
+                      {candidateKycDocs.map((d) => {
                         const isDocActive = d.id === (activeDoc?.id || '');
                         return (
                           <div
@@ -1748,9 +1876,9 @@ Please log in to complete your KYC declaration and review official documents.`;
                         );
                       })}
 
-                      {activeCandidate.documents.length === 0 && (
+                      {candidateKycDocs.length === 0 && (
                         <div className="text-center py-8 text-xs text-slate-400">
-                          No documents uploaded yet.
+                          No candidate documents uploaded yet.
                         </div>
                       )}
                     </div>
@@ -1945,23 +2073,24 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
             )}
 
-            {/* TAB 3: PAYMENTS & FINANCIAL */}
-            {activeTab === 'financial' && (
+            {/* TAB 3: DISPATCHED DOCS & PAYMENTS */}
+            {activeTab === 'dispatched' && (
               <div className="space-y-4 animate-fade-in">
-                <AdminCaseTools candidate={activeCandidate} actor={user.name} activeTab="financial" />
+                <AdminCaseTools
+                  candidate={activeCandidate}
+                  actor={user.name}
+                  activeTab="dispatched"
+                  onOpenDispatchModal={() => setIsDispatchModalOpen(true)}
+                />
               </div>
             )}
 
-            {/* TAB 4: INTERVIEWS & NOTICES */}
+            {/* TAB 4: INTERVIEWS, SUPPORT & ACCOUNT */}
             {activeTab === 'interviews' && (
-              <div className="space-y-4 animate-fade-in">
+              <div className="space-y-6 animate-fade-in">
                 <AdminCaseTools candidate={activeCandidate} actor={user.name} activeTab="interviews" />
-              </div>
-            )}
 
-            {/* TAB 5: AUDIT LOG & ACCOUNT */}
-            {activeTab === 'audit' && (
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 animate-fade-in">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
                 {/* Timeline Column (8 cols) */}
                 <div className="md:col-span-8 bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
                   <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-2">
@@ -2118,6 +2247,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                   </div>
                 </div>
               </div>
+            </div>
             )}
           </div>
         </div>
