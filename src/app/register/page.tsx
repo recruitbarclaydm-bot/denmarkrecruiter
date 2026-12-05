@@ -152,7 +152,10 @@ export default function CandidateRegisterPage() {
         scheme,
       });
 
-      // Step 4: Refresh auth profile & redirect immediately to /portal
+      // Step 4: Set registration welcome mode flag, refresh auth profile & redirect to /portal
+      if (typeof window !== 'undefined') {
+        sessionStorage.setItem('dmrec_welcome_mode', 'register');
+      }
       await refreshAuthUser();
       showToast('Account verified! Welcome to your Candidate Portal — complete your KYC profile next.', 'success');
       router.push('/portal');

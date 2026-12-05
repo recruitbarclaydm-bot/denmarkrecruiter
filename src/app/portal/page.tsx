@@ -13,11 +13,12 @@ import { ChecklistCard } from '@/components/portal/ChecklistCard';
 import { CandidateProcessPanel } from '@/components/portal/CandidateProcessPanel';
 import { SignatureModal } from '@/components/portal/SignatureModal';
 import { DocumentSigningModal } from '@/components/portal/DocumentSigningModal';
+import { WelcomeKycModal, WelcomeKycModalMode } from '@/components/portal/WelcomeKycModal';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
 import { generateDocumentPdf } from '@/lib/pdfGenerator';
-import { getSignedDocumentUrl } from '@/lib/supabase';
+import { getSignedDocumentUrl, supabase } from '@/lib/supabase';
 import { compressImageFile } from '@/utils/imageCompression';
 import { COUNTRY_DIAL_CODES } from '@/data/countryDialCodes';
 import { CandidateRecord, DocumentRecord, NepalKycDetails } from '@/types';
@@ -214,6 +215,9 @@ export default function CandidatePortalPage() {
   const [activeDocForPreview, setActiveDocForPreview] = useState<DocumentRecord | null>(null);
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [docForSigning, setDocForSigning] = useState<DocumentRecord | null>(null);
+  const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
+  const [welcomeModalMode, setWelcomeModalMode] = useState<WelcomeKycModalMode>('required');
+  const [welcomeKycNote, setWelcomeKycNote] = useState<string | undefined>(undefined);
 
   // Avatar upload
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
@@ -287,6 +291,103 @@ export default function CandidatePortalPage() {
       router.push('/pending-approval');
     }
   }, [user, isAuthInitialized, candidate, router]);
+
+  // Trigger Once-Per-Session Welcome & KYC Verification Modal
+  useEffect(() => {
+    if (!isAuthInitialized || !user || user.role !== 'candidate' || !candidate) return;
+    if (['rejected', 'suspended', 'hold'].includes(candidate.accountStatus)) return;
+    if (typeof window === 'undefined') return;
+
+    const seenKey = `dmrec_kyc_popup_seen_${user.id}`;
+    if (sessionStorage.getItem(seenKey)) return;
+
+    let cancelled = false;
+    const checkAndTriggerWelcomeModal = async () => {
+      try {
+        const { data: profileRow } = await supabase
+          .from('candidates')
+          .select('kyc_status, kyc_note, passport_number, avatar_url')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        if (cancelled) return;
+
+        const rawStatus = String(profileRow?.kyc_status || candidate.kycStatus || 'pending').toLowerCase();
+
+        // Case C: Already approved/verified -> do not show popup
+        if (rawStatus === 'verified' || rawStatus === 'approved') {
+          sessionStorage.setItem(seenKey, 'true');
+          sessionStorage.removeItem('dmrec_welcome_mode');
+          return;
+        }
+
+        const welcomeMode = sessionStorage.getItem('dmrec_welcome_mode');
+        const hasSubmittedProfile = Boolean(
+          profileRow?.passport_number?.trim() ||
+            profileRow?.avatar_url ||
+            candidate.passportNumber?.trim() ||
+            candidate.avatarStoragePath
+        );
+
+        let parsedRejectionNote = candidate.kycNote || '';
+        if (typeof profileRow?.kyc_note === 'string' && profileRow.kyc_note) {
+          try {
+            const parsed = JSON.parse(profileRow.kyc_note);
+            if (typeof parsed?.rejectionNote === 'string') {
+              parsedRejectionNote = parsed.rejectionNote;
+            }
+          } catch {
+            parsedRejectionNote = profileRow.kyc_note;
+          }
+        }
+
+        let nextMode: WelcomeKycModalMode;
+        if (welcomeMode === 'register') {
+          nextMode = 'register';
+        } else if (rawStatus === 'rejected') {
+          nextMode = 'rejected';
+        } else if (rawStatus === 'submitted' || (rawStatus === 'pending' && hasSubmittedProfile)) {
+          nextMode = 'under_review';
+        } else {
+          nextMode = 'required';
+        }
+
+        sessionStorage.setItem(seenKey, 'true');
+        sessionStorage.removeItem('dmrec_welcome_mode');
+        setWelcomeKycNote(parsedRejectionNote || undefined);
+        setWelcomeModalMode(nextMode);
+        setWelcomeModalOpen(true);
+      } catch {
+        // Non-blocking fallback using store state if direct query fails
+        if (cancelled) return;
+        const rawStatus = String(candidate.kycStatus || 'pending').toLowerCase();
+        if (rawStatus === 'verified' || rawStatus === 'approved') {
+          sessionStorage.setItem(seenKey, 'true');
+          sessionStorage.removeItem('dmrec_welcome_mode');
+          return;
+        }
+        const welcomeMode = sessionStorage.getItem('dmrec_welcome_mode');
+        const nextMode: WelcomeKycModalMode =
+          welcomeMode === 'register'
+            ? 'register'
+            : rawStatus === 'rejected'
+            ? 'rejected'
+            : rawStatus === 'submitted' || Boolean(candidate.passportNumber?.trim() || candidate.avatarStoragePath)
+            ? 'under_review'
+            : 'required';
+        sessionStorage.setItem(seenKey, 'true');
+        sessionStorage.removeItem('dmrec_welcome_mode');
+        setWelcomeKycNote(candidate.kycNote || undefined);
+        setWelcomeModalMode(nextMode);
+        setWelcomeModalOpen(true);
+      }
+    };
+
+    void checkAndTriggerWelcomeModal();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthInitialized, user, candidate]);
 
   if (!candidate || !kycForm) return null;
 
@@ -2355,6 +2456,20 @@ export default function CandidatePortalPage() {
         isOpen={!!activeDocForPreview}
         onClose={() => setActiveDocForPreview(null)}
         onOpenSignatureModal={() => setIsSignatureModalOpen(true)}
+      />
+
+      {/* Welcome & KYC Verification Popup Modal */}
+      <WelcomeKycModal
+        isOpen={welcomeModalOpen}
+        mode={welcomeModalMode}
+        candidateName={candidate.name}
+        candidateEmail={candidate.email}
+        kycNote={welcomeKycNote}
+        onGoToKyc={() => {
+          setActiveTab('kyc');
+          setWelcomeModalOpen(false);
+        }}
+        onClose={() => setWelcomeModalOpen(false)}
       />
     </div>
   );

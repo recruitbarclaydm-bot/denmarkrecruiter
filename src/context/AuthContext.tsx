@@ -132,6 +132,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = () => {
+    if (typeof window !== 'undefined') {
+      if (user?.id) {
+        sessionStorage.removeItem(`dmrec_kyc_popup_seen_${user.id}`);
+      }
+      sessionStorage.removeItem('dmrec_welcome_mode');
+    }
     setUser(null);
     void supabase.auth.signOut();
     router.push('/');
