@@ -31,7 +31,11 @@ export default function CandidateLoginPage() {
         router.push('/admin');
       } else {
         const candidateRecord = portalStore.candidates.find((c) => c.id === user.candidateId);
-        if (candidateRecord?.accountStatus === 'pending_approval' || candidateRecord?.accountStatus === 'rejected') {
+        const isHeldOrSuspended =
+          candidateRecord?.accountStatus === 'suspended' ||
+          candidateRecord?.accountStatus === 'hold' ||
+          candidateRecord?.accountStatus === 'rejected';
+        if (isHeldOrSuspended) {
           router.push('/pending-approval');
         } else {
           router.push('/portal');
@@ -56,11 +60,11 @@ export default function CandidateLoginPage() {
     setIsLoading(false);
 
     if (res.success && res.role === 'candidate') {
-      if (res.accountStatus === 'pending_approval' || res.accountStatus === 'rejected') {
-        showToast('Registration is under caseworker review.', 'info');
+      if (res.accountStatus === 'suspended' || res.accountStatus === 'hold' || res.accountStatus === 'rejected') {
+        showToast('Your account has been placed on administrative hold.', 'error');
         router.push('/pending-approval');
       } else {
-        showToast('Authenticated as Candidate. Redirecting to dossier...', 'success');
+        showToast('Authenticated as Candidate. Redirecting to portal...', 'success');
         router.push('/portal');
       }
     } else {

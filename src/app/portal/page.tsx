@@ -19,6 +19,7 @@ import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
 import { generateDocumentPdf } from '@/lib/pdfGenerator';
 import { getSignedDocumentUrl } from '@/lib/supabase';
 import { compressImageFile } from '@/utils/imageCompression';
+import { COUNTRY_DIAL_CODES } from '@/data/countryDialCodes';
 import { CandidateRecord, DocumentRecord, NepalKycDetails } from '@/types';
 import {
   Copy,
@@ -53,62 +54,6 @@ import {
   Inbox,
   RefreshCw,
 } from 'lucide-react';
-
-const COUNTRY_DIAL_CODES = [
-  { code: '+977', country: 'Nepal', flag: '🇳🇵' },
-  { code: '+45', country: 'Denmark', flag: '🇩🇰' },
-  { code: '+91', country: 'India', flag: '🇮🇳' },
-  { code: '+971', country: 'United Arab Emirates', flag: '🇦🇪' },
-  { code: '+974', country: 'Qatar', flag: '🇶🇦' },
-  { code: '+966', country: 'Saudi Arabia', flag: '🇸🇦' },
-  { code: '+965', country: 'Kuwait', flag: '🇰🇼' },
-  { code: '+968', country: 'Oman', flag: '🇴🇲' },
-  { code: '+973', country: 'Bahrain', flag: '🇧🇭' },
-  { code: '+60', country: 'Malaysia', flag: '🇲🇾' },
-  { code: '+44', country: 'United Kingdom', flag: '🇬🇧' },
-  { code: '+1', country: 'United States / Canada', flag: '🇺🇸' },
-  { code: '+61', country: 'Australia', flag: '🇦🇺' },
-  { code: '+81', country: 'Japan', flag: '🇯🇵' },
-  { code: '+82', country: 'South Korea', flag: '🇰🇷' },
-  { code: '+49', country: 'Germany', flag: '🇩🇪' },
-  { code: '+33', country: 'France', flag: '🇫🇷' },
-  { code: '+39', country: 'Italy', flag: '🇮🇹' },
-  { code: '+34', country: 'Spain', flag: '🇪🇸' },
-  { code: '+31', country: 'Netherlands', flag: '🇳🇱' },
-  { code: '+46', country: 'Sweden', flag: '🇸🇪' },
-  { code: '+47', country: 'Norway', flag: '🇳🇴' },
-  { code: '+358', country: 'Finland', flag: '🇫🇮' },
-  { code: '+48', country: 'Poland', flag: '🇵🇱' },
-  { code: '+351', country: 'Portugal', flag: '🇵🇹' },
-  { code: '+64', country: 'New Zealand', flag: '🇳🇿' },
-  { code: '+65', country: 'Singapore', flag: '🇸🇬' },
-  { code: '+66', country: 'Thailand', flag: '🇹🇭' },
-  { code: '+880', country: 'Bangladesh', flag: '🇧🇩' },
-  { code: '+94', country: 'Sri Lanka', flag: '🇱🇰' },
-  { code: '+92', country: 'Pakistan', flag: '🇵🇰' },
-  { code: '+63', country: 'Philippines', flag: '🇵🇭' },
-  { code: '+84', country: 'Vietnam', flag: '🇻🇳' },
-  { code: '+86', country: 'China', flag: '🇨🇳' },
-  { code: '+27', country: 'South Africa', flag: '🇿🇦' },
-  { code: '+234', country: 'Nigeria', flag: '🇳🇬' },
-  { code: '+254', country: 'Kenya', flag: '🇰🇪' },
-  { code: '+20', country: 'Egypt', flag: '🇪🇬' },
-  { code: '+55', country: 'Brazil', flag: '🇧🇷' },
-  { code: '+52', country: 'Mexico', flag: '🇲🇽' },
-  { code: '+41', country: 'Switzerland', flag: '🇨🇭' },
-  { code: '+43', country: 'Austria', flag: '🇦🇹' },
-  { code: '+32', country: 'Belgium', flag: '🇧🇪' },
-  { code: '+353', country: 'Ireland', flag: '🇮🇪' },
-  { code: '+30', country: 'Greece', flag: '🇬🇷' },
-  { code: '+420', country: 'Czech Republic', flag: '🇨🇿' },
-  { code: '+36', country: 'Hungary', flag: '🇭🇺' },
-  { code: '+40', country: 'Romania', flag: '🇷🇴' },
-  { code: '+380', country: 'Ukraine', flag: '🇺🇦' },
-  { code: '+90', country: 'Turkey', flag: '🇹🇷' },
-  { code: '+972', country: 'Israel', flag: '🇮🇱' },
-  { code: '+961', country: 'Lebanon', flag: '🇱🇧' },
-  { code: '+962', country: 'Jordan', flag: '🇯🇴' },
-];
 
 const formatToDateInput = (val?: string): string => {
   if (!val) return '';
@@ -241,7 +186,7 @@ const matchesSlot = (document: DocumentRecord, slot: (typeof coreDocumentSlots)[
 
 export default function CandidatePortalPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isAuthInitialized } = useAuth();
   const {
     candidates,
     uploadCandidateAvatar,
@@ -327,8 +272,9 @@ export default function CandidatePortalPage() {
     }
   }, [activeTab, candidate?.id, markMessagesAsRead]);
 
-  // Authentication & Approval Guards
+  // Authentication & Hold/Suspension Guards
   useEffect(() => {
+    if (!isAuthInitialized) return;
     if (!user) {
       router.push('/');
       return;
@@ -337,10 +283,10 @@ export default function CandidatePortalPage() {
       router.push('/admin');
       return;
     }
-    if (candidate && candidate.accountStatus !== 'approved') {
+    if (candidate && ['rejected', 'suspended', 'hold'].includes(candidate.accountStatus)) {
       router.push('/pending-approval');
     }
-  }, [user, candidate, router]);
+  }, [user, isAuthInitialized, candidate, router]);
 
   if (!candidate || !kycForm) return null;
 
@@ -559,7 +505,7 @@ export default function CandidatePortalPage() {
         saveCandidateSignature(candidate.id, signatureUrl);
       }
 
-      showToast('KYC profile and digital signature updated successfully!', 'success');
+      showToast('KYC submitted! Status: Pending Admin Verification.', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Unable to update KYC details.', 'error');
     } finally {
@@ -659,6 +605,12 @@ export default function CandidatePortalPage() {
 
   const rejectedDocsCount = candidate.documents.filter((d) => d.status === 'rejected').length;
 
+  const hasKycProfileData = Boolean(
+    candidate.passportNumber?.trim() ||
+      candidate.extendedKyc?.citizenship_number?.trim() ||
+      candidate.kycStatus === 'submitted'
+  );
+
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col transition-colors">
       <Header />
@@ -693,10 +645,26 @@ export default function CandidatePortalPage() {
                   <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
                     {candidate.name}
                   </h1>
-                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1 border border-emerald-200 dark:border-emerald-800">
-                    <CheckCircle2 className="w-3 h-3" />
-                    <span>SIRI VERIFIED APPLICANT</span>
-                  </span>
+                  {candidate.kycStatus === 'verified' ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1 border border-emerald-200 dark:border-emerald-800">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>SIRI VERIFIED APPLICANT</span>
+                    </span>
+                  ) : candidate.kycStatus === 'rejected' ? (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 flex items-center gap-1 border border-red-200 dark:border-red-800">
+                      <AlertCircle className="w-3 h-3" />
+                      <span>KYC Correction Required</span>
+                    </span>
+                  ) : (
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 flex items-center gap-1 border border-amber-200 dark:border-amber-800">
+                      <Clock className="w-3 h-3" />
+                      <span>
+                        {hasKycProfileData
+                          ? 'KYC Submitted — Pending Admin Verification'
+                          : 'KYC Incomplete — Action Required'}
+                      </span>
+                    </span>
+                  )}
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
                     Stage {candidate.currentStage}: {candidate.currentStage === 4 ? 'Facial Verification' : candidate.currentStage === 5 ? 'VFS Biometrics' : 'Visa Processing'}
                   </span>
@@ -716,22 +684,30 @@ export default function CandidatePortalPage() {
               <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/70 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs">
                 <span className="text-[10px] uppercase font-bold text-slate-400">Passport:</span>
                 <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                  {maskPassport ? `••••${candidate.passportNumber.slice(-4)}` : candidate.passportNumber}
+                  {candidate.passportNumber
+                    ? maskPassport
+                      ? `••••${candidate.passportNumber.slice(-4)}`
+                      : candidate.passportNumber
+                    : 'Pending KYC'}
                 </span>
-                <button
-                  onClick={() => setMaskPassport(!maskPassport)}
-                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
-                  title={maskPassport ? 'Reveal passport' : 'Mask passport'}
-                >
-                  {maskPassport ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                </button>
-                <button
-                  onClick={() => copyToClipboard(candidate.passportNumber, 'Passport Number')}
-                  className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
-                  title="Copy passport"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
+                {candidate.passportNumber && (
+                  <>
+                    <button
+                      onClick={() => setMaskPassport(!maskPassport)}
+                      className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
+                      title={maskPassport ? 'Reveal passport' : 'Mask passport'}
+                    >
+                      {maskPassport ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      onClick={() => copyToClipboard(candidate.passportNumber, 'Passport Number')}
+                      className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded"
+                      title="Copy passport"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
 
               {/* Case Order ID Box */}
@@ -793,7 +769,9 @@ export default function CandidatePortalPage() {
                     ? 'Verified'
                     : candidate.kycStatus === 'rejected'
                     ? 'Fix Needed'
-                    : 'Audit Pending',
+                    : hasKycProfileData
+                    ? 'Pending Verification'
+                    : 'Complete KYC',
                 badgeColor:
                   candidate.kycStatus === 'verified'
                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
@@ -853,6 +831,64 @@ export default function CandidatePortalPage() {
         {/* TAB 1: OVERVIEW & STAGE */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
+            {/* KYC Onboarding & Verification Status Banner */}
+            {candidate.kycStatus !== 'verified' && (
+              <div
+                className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  candidate.kycStatus === 'rejected'
+                    ? 'bg-red-50 dark:bg-red-950/30 border-red-300 dark:border-red-800'
+                    : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/70'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`p-2 rounded-lg shrink-0 ${
+                      candidate.kycStatus === 'rejected'
+                        ? 'bg-red-100 dark:bg-red-900 text-red-700 dark:text-red-300'
+                        : 'bg-amber-100 dark:bg-amber-900 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {candidate.kycStatus === 'rejected' ? <AlertTriangle className="w-5 h-5" /> : <Clock className="w-5 h-5" />}
+                  </div>
+                  <div>
+                    <h3
+                      className={`text-xs font-bold uppercase tracking-wider ${
+                        candidate.kycStatus === 'rejected'
+                          ? 'text-red-900 dark:text-red-200'
+                          : 'text-amber-900 dark:text-amber-200'
+                      }`}
+                    >
+                      {candidate.kycStatus === 'rejected'
+                        ? 'Action Required: KYC Corrections Requested'
+                        : hasKycProfileData
+                        ? 'KYC Submitted — Pending Admin Verification'
+                        : 'Complete Your KYC Profile'}
+                    </h3>
+                    <p
+                      className={`text-xs mt-0.5 ${
+                        candidate.kycStatus === 'rejected'
+                          ? 'text-red-800 dark:text-red-300'
+                          : 'text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      {candidate.kycStatus === 'rejected'
+                        ? candidate.kycNote || 'Please update your KYC details and re-submit.'
+                        : hasKycProfileData
+                        ? 'Your KYC profile is under caseworker review. Your portal remains fully accessible to edit details or upload documents.'
+                        : 'Fill in your personal details, passport info, biometric photo, and digital signature in Edit KYC Profile.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kyc')}
+                  className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm shrink-0 transition-colors"
+                >
+                  {hasKycProfileData ? 'Review / Edit KYC Profile' : 'Complete KYC Profile →'}
+                </button>
+              </div>
+            )}
+
             {/* High-Visibility Action Banner for Dispatched Coordinator Requests */}
             {actionRequiredWorkflowDocs.length > 0 && (
               <div className="p-4 sm:p-5 rounded-xl border-2 border-amber-400 dark:border-amber-600/80 bg-gradient-to-r from-amber-50 via-amber-50/80 to-emerald-50/70 dark:from-amber-950/50 dark:via-slate-900 dark:to-emerald-950/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1379,10 +1415,14 @@ export default function CandidatePortalPage() {
                     <span>Verified by Caseworker Desk</span>
                   </div>
                 )}
-                {candidate.kycStatus === 'submitted' && (
+                {(candidate.kycStatus === 'submitted' || candidate.kycStatus === 'pending') && (
                   <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-xs font-bold border border-amber-300 dark:border-amber-800">
                     <Clock className="w-4 h-4 text-amber-600" />
-                    <span>Under Caseworker Audit</span>
+                    <span>
+                      {hasKycProfileData
+                        ? 'KYC Submitted — Pending Admin Verification'
+                        : 'KYC Pending — Complete & Submit Below'}
+                    </span>
                   </div>
                 )}
                 {candidate.kycStatus === 'rejected' && (

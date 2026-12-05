@@ -22,7 +22,7 @@ import {
 
 export default function PendingApprovalPage() {
   const router = useRouter();
-  const { user, logout } = useAuth();
+  const { user, isAuthInitialized, logout } = useAuth();
   const { candidates } = usePortalStore();
   const { t } = useLanguage();
 
@@ -34,6 +34,7 @@ export default function PendingApprovalPage() {
     : null;
 
   useEffect(() => {
+    if (!isAuthInitialized) return;
     if (!user) {
       router.push('/');
       return;
@@ -42,11 +43,11 @@ export default function PendingApprovalPage() {
       router.push('/admin');
       return;
     }
-    // If approved, redirect to candidate portal
-    if (candidate && candidate.accountStatus === 'approved') {
+    // Only keep users here if account is explicitly put on hold / suspended
+    if (candidate && !['rejected', 'suspended', 'hold'].includes(candidate.accountStatus)) {
       router.push('/portal');
     }
-  }, [user, candidate, router]);
+  }, [user, isAuthInitialized, candidate, router]);
 
   if (!user || !candidate) {
     return (
@@ -59,7 +60,7 @@ export default function PendingApprovalPage() {
     );
   }
 
-  const isRejected = candidate.accountStatus === 'rejected';
+  const isRejected = ['rejected', 'suspended', 'hold'].includes(candidate.accountStatus);
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col transition-colors">

@@ -16,6 +16,7 @@ interface AuthContextType {
     pass: string,
     roleRestriction?: Role
   ) => Promise<{ success: boolean; role?: Role; accountStatus?: AccountStatus; errorReason?: string }>;
+  refreshAuthUser: () => Promise<User | null>;
   logout: () => void;
   selectCandidate: (id: string) => void;
   advanceCandidateStage: (candidateId: string) => void;
@@ -36,27 +37,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [isAuthInitialized, setIsAuthInitialized] = useState(false);
 
-  useEffect(() => {
-    const loadProfile = async (authUserId: string) => {
-      const { data, error } = await supabase.from('candidates').select('*').eq('id', authUserId).maybeSingle();
-      if (error || !data) {
-        setUser(null);
-        setIsAuthInitialized(true);
-        return;
-      }
-      const nextUser: User = {
-        id: data.id,
-        email: data.email,
-        name: data.full_name,
-        role: data.role,
-        candidateId: data.role === 'candidate' ? data.id : undefined,
-        department: data.role === 'admin' ? 'SIRI Caseworker Division' : undefined,
-      };
-      setUser(nextUser);
+  const loadProfile = async (authUserId: string): Promise<User | null> => {
+    const { data, error } = await supabase.from('candidates').select('*').eq('id', authUserId).maybeSingle();
+    if (error || !data) {
+      setUser(null);
       setIsAuthInitialized(true);
-      if (nextUser.candidateId) portalStore.selectCandidate(nextUser.candidateId);
+      return null;
+    }
+    const nextUser: User = {
+      id: data.id,
+      email: data.email,
+      name: data.full_name,
+      role: data.role,
+      candidateId: data.role === 'candidate' ? data.id : undefined,
+      department: data.role === 'admin' ? 'SIRI Caseworker Division' : undefined,
     };
+    setUser(nextUser);
+    setIsAuthInitialized(true);
+    if (nextUser.candidateId) portalStore.selectCandidate(nextUser.candidateId);
+    return nextUser;
+  };
 
+  const refreshAuthUser = async (): Promise<User | null> => {
+    const { data } = await supabase.auth.getSession();
+    if (data.session?.user?.id) {
+      return await loadProfile(data.session.user.id);
+    }
+    setUser(null);
+    setIsAuthInitialized(true);
+    return null;
+  };
+
+  useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       if (data.session?.user.id) void loadProfile(data.session.user.id);
       else {
@@ -187,6 +199,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         candidate: activeCandidate,
         allCandidates: portalStore.candidates,
         login,
+        refreshAuthUser,
         logout,
         selectCandidate,
         advanceCandidateStage,

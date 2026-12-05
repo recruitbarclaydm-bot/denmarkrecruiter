@@ -1511,7 +1511,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                             ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                             : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
                         }`}>
-                          {activeCandidate.accountStatus === 'rejected' ? 'On Hold' : activeCandidate.accountStatus.replace('_', ' ')}
+                          {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus) ? 'On Hold' : activeCandidate.accountStatus.replace('_', ' ')}
                         </span>
                       </div>
                     </div>
@@ -2144,7 +2144,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                           ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                           : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
                       }`}>
-                        {activeCandidate.accountStatus === 'rejected' ? 'On Hold / Suspended' : activeCandidate.accountStatus}
+                        {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus) ? 'On Hold / Suspended' : activeCandidate.accountStatus}
                       </span>
                     </div>
 

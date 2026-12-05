@@ -21,6 +21,7 @@ import {
   InterviewPreparationChecklist,
   DispatchedWorkflowMeta,
   DispatchedWorkflowStatus,
+  SchemeType,
 } from '@/types';
 import { compressImageFile } from '@/utils/imageCompression';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
@@ -106,6 +107,14 @@ interface PortalStoreContextType {
     actor?: string
   ) => { success: boolean; reason?: string };
   registerCandidate: (data: NewCandidateInput, useEphemeralClient?: boolean) => Promise<CandidateRecord>;
+  completeOtpRegistration: (params: {
+    userId: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    phone: string;
+    scheme?: SchemeType;
+  }) => Promise<void>;
   markNotificationRead: (candidateId: string, notifId: string) => void;
   markAllNotificationsRead: (candidateId: string) => void;
   saveCandidateSignature: (candidateId: string, signatureDataUrl: string) => void;
@@ -600,7 +609,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (uploadError) throw uploadError;
 
     const { error: profileError } = await supabase.from('candidates')
-      .update({ avatar_url: storagePath, kyc_status: 'submitted' })
+      .update({ avatar_url: storagePath, kyc_status: 'pending' })
       .eq('id', candidateId);
     if (profileError) {
       await supabase.storage.from('dossier-documents').remove([storagePath]);
@@ -624,7 +633,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ...item,
           avatarStoragePath: storagePath,
           avatarUrl: signedUrl,
-          kycStatus: 'submitted' as KycStatus,
+          kycStatus: 'pending' as KycStatus,
           auditLog: [{
             id: `avatar_${Date.now()}`,
             timestamp: new Date().toISOString(),
@@ -1858,7 +1867,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return {
           ...c,
           ...data,
-          kycStatus: 'submitted' as KycStatus,
+          kycStatus: 'pending' as KycStatus,
           notifications: [notif, ...c.notifications],
           auditLog: [log, ...c.auditLog],
         };
@@ -2177,6 +2186,94 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return newCandidate;
   };
 
+  const completeOtpRegistration = async (params: {
+    userId: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    phone: string;
+    scheme?: SchemeType;
+  }): Promise<void> => {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const fullName = `${params.firstName.trim()} ${params.lastName.trim()}`.trim();
+    const scheme = params.scheme || 'seasonal_agriculture';
+    const isHerdsman = scheme === 'siri_herdsman';
+    const caseId = `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`;
+
+    const { data: existingRow } = await supabase
+      .from('candidates')
+      .select('id,case_order_id,sponsor_code,kyc_note')
+      .eq('id', params.userId)
+      .maybeSingle();
+
+    const kycNotePayload =
+      existingRow?.kyc_note ||
+      JSON.stringify({
+        schema: 'siri_kyc_v1',
+        rejectionNote: '',
+        extended: {},
+        process: {},
+      });
+
+    const { error: upsertError } = await supabase.from('candidates').upsert(
+      {
+        id: params.userId,
+        email: cleanEmail,
+        full_name: fullName,
+        role: 'candidate',
+        account_status: 'approved',
+        kyc_status: 'pending',
+        kyc_note: kycNotePayload,
+        current_stage: 1,
+        passport_number: '',
+        passport_expiry: null,
+        dob: '',
+        nationality: 'Nepalese',
+        address: '',
+        phone: params.phone.trim(),
+        scheme,
+        sponsor_code: existingRow?.sponsor_code || '#944135',
+        case_order_id: existingRow?.case_order_id || caseId,
+        employer_name: isHerdsman ? 'AgroNord A/S' : 'Denmark Seasonal Agricultural Scheme',
+      },
+      { onConflict: 'id' }
+    );
+    if (upsertError) throw upsertError;
+
+    if (!existingRow) {
+      const defaultChecklist = [
+        { id: `chk_${params.userId}_1`, label: 'Passport & Citizenship Documents Submitted', checked: false },
+        { id: `chk_${params.userId}_2`, label: 'Police Clearance Certificate (Apostilled)', checked: false },
+        { id: `chk_${params.userId}_3`, label: 'Signed Biometric Consent & Data Privacy Declaration', checked: false },
+        { id: `chk_${params.userId}_4`, label: 'Medical Clearance & Physical Fitness Certificate', checked: false },
+      ];
+      await Promise.all([
+        supabase.from('notifications').insert({
+          candidate_id: params.userId,
+          title: 'Welcome — Complete Your KYC Profile',
+          message: 'Your email has been verified. Please complete your KYC Profile, upload required documents, and record your digital signature.',
+          is_read: false,
+        }),
+        supabase.from('audit_logs').insert([
+          {
+            candidate_id: params.userId,
+            actor: `${fullName} (Applicant)`,
+            action: 'Candidate Registered',
+            details: `Email verified via 6-digit OTP (${cleanEmail}). Portal unlocked for KYC completion.`,
+          },
+          {
+            candidate_id: params.userId,
+            actor: `${fullName} (Applicant)`,
+            action: 'Checklist State',
+            details: JSON.stringify(defaultChecklist),
+          },
+        ]),
+      ]);
+    }
+
+    await refreshStore();
+  };
+
   // Notification management
   const markNotificationRead = (candidateId: string, notifId: string) => {
     const updated = candidates.map((c) => {
@@ -2282,6 +2379,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         updateCandidateKyc,
         setCandidateStage,
         registerCandidate,
+        completeOtpRegistration,
         markNotificationRead,
         markAllNotificationsRead,
         saveCandidateSignature,
