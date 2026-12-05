@@ -130,9 +130,17 @@ export default function CandidateLoginPage() {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
-                {t('passwordLabel')}
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                  {t('passwordLabel')}
+                </label>
+                <Link
+                  href="/forgot-password"
+                  className="text-xs font-semibold text-emerald-600 dark:text-[#10b981] hover:text-emerald-500 hover:underline transition-colors"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
