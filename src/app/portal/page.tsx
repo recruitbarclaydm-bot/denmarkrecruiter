@@ -14,6 +14,7 @@ import { CandidateProcessPanel } from '@/components/portal/CandidateProcessPanel
 import { SignatureModal } from '@/components/portal/SignatureModal';
 import { DocumentSigningModal } from '@/components/portal/DocumentSigningModal';
 import { WelcomeKycModal, WelcomeKycModalMode } from '@/components/portal/WelcomeKycModal';
+import { DispatchedDocAlertModal } from '@/components/portal/DispatchedDocAlertModal';
 import { VerifiedKycDossierView } from '@/components/portal/VerifiedKycDossierView';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
@@ -218,6 +219,9 @@ export default function CandidatePortalPage() {
   const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
   const [welcomeModalMode, setWelcomeModalMode] = useState<WelcomeKycModalMode>('required');
   const [welcomeKycNote, setWelcomeKycNote] = useState<string | undefined>(undefined);
+  // In-memory only dismissal key for persistent dispatched document popup (reappears on every portal visit/refresh until submitted)
+  const [dismissedDispatchedIdsKey, setDismissedDispatchedIdsKey] = useState<string | null>(null);
+  const actionsSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Avatar upload
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
@@ -1599,7 +1603,7 @@ export default function CandidatePortalPage() {
 
         {/* TAB: ACTION REQUESTS & RECEIPTS (WEB DOCUMENT WORKFLOW) */}
         {activeTab === 'actions' && (
-          <div className="space-y-5">
+          <div ref={actionsSectionRef} className="space-y-5">
             <div className="bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2 text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
@@ -3184,6 +3188,38 @@ export default function CandidatePortalPage() {
           setWelcomeModalOpen(false);
         }}
         onClose={() => setWelcomeModalOpen(false)}
+      />
+
+      {/* Persistent Mandatory Popup Until Candidate Submits Dispatched Document(s) */}
+      <DispatchedDocAlertModal
+        isOpen={
+          actionRequiredWorkflowDocs.length > 0 &&
+          dismissedDispatchedIdsKey !==
+            actionRequiredWorkflowDocs
+              .map((d) => `${d.id}:${d.status}:${d.workflowStatus || ''}`)
+              .sort()
+              .join('|')
+        }
+        candidateName={candidate.name}
+        pendingDocs={actionRequiredWorkflowDocs}
+        onReviewAndSubmit={() => {
+          const currentKey = actionRequiredWorkflowDocs
+            .map((d) => `${d.id}:${d.status}:${d.workflowStatus || ''}`)
+            .sort()
+            .join('|');
+          setDismissedDispatchedIdsKey(currentKey);
+          setActiveTab('actions');
+          setTimeout(() => {
+            actionsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 80);
+        }}
+        onRemindLater={() => {
+          const currentKey = actionRequiredWorkflowDocs
+            .map((d) => `${d.id}:${d.status}:${d.workflowStatus || ''}`)
+            .sort()
+            .join('|');
+          setDismissedDispatchedIdsKey(currentKey);
+        }}
       />
     </div>
   );

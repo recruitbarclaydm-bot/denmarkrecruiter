@@ -5,6 +5,7 @@ import { CandidateRecord } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
+import { supabase } from '@/lib/supabase';
 import { X, Send, DollarSign, Upload, RefreshCw } from 'lucide-react';
 
 interface DispatchDocModalProps {
@@ -165,7 +166,43 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
         paymentPayload,
         user?.name || 'Coordinator Desk'
       );
-      showToast(`Dispatched "${finalTitle}" to ${candidate.name}'s portal.`, 'success');
+
+      // Trigger Edge Function to email the candidate's registered address
+      try {
+        const { data: emailRes, error: emailError } = await supabase.functions.invoke(
+          'notify-document-dispatch',
+          {
+            body: {
+              candidateId: candidate.id,
+              candidateName: candidate.name,
+              candidateEmail: candidate.email,
+              documentTitle: finalTitle,
+              purpose: purpose.trim(),
+              paymentAmount: paymentPayload ? paymentPayload.amount : 0,
+              currency: paymentPayload ? paymentPayload.currency : currency,
+            },
+          }
+        );
+        if (emailError || !emailRes?.sent) {
+          const reason = emailError?.message || emailRes?.error || 'Email service unavailable';
+          showToast(
+            `Document "${finalTitle}" saved to portal, but email notification failed (${reason}).`,
+            'warning'
+          );
+        } else {
+          showToast(
+            `Dispatched "${finalTitle}" and emailed ${candidate.email}.`,
+            'success'
+          );
+        }
+      } catch (emailErr) {
+        const reason = emailErr instanceof Error ? emailErr.message : 'Email service unreachable';
+        showToast(
+          `Document "${finalTitle}" saved to portal, but email notification failed (${reason}).`,
+          'warning'
+        );
+      }
+
       clearDraftAndResetForm();
       onClose();
     } catch (error) {
