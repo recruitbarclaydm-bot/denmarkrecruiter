@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { usePortalStore } from '@/context/PortalStoreContext';
@@ -161,24 +161,46 @@ export default function AdminPage() {
     }
   }, [user, isAuthInitialized, router]);
 
-  // Sync inputs on candidate switch
+  const lastSyncedCandidateIdRef = useRef<string | null>(null);
+
+  // Sync inputs ONLY when switching to a different candidate (ignore background adminCrmMetadata/candidates refetches)
   useEffect(() => {
-    if (activeCandidate) {
-      setSponsorCodeInput(activeCandidate.employer?.sponsorCode || '#944135');
-      setCaseOrderIdInput(activeCandidate.siriCaseOrder?.caseOrderId || `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`);
-      const kycDocs = activeCandidate.documents.filter((d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin));
-      if (kycDocs.length > 0) {
-        setSelectedDocId(kycDocs[0].id);
-      } else if (activeCandidate.documents.length > 0) {
-        setSelectedDocId(activeCandidate.documents[0].id);
-      }
-      setCrmNotes(adminCrmMetadata[activeCandidate.id]?.notes || '');
-      const existingPri = adminCrmMetadata[activeCandidate.id]?.priority || 'Normal';
-      setCrmPriority(existingPri === 'High Priority' ? 'High' : existingPri === 'On Hold' ? 'Urgent' : existingPri);
-      setZoomLevel(100);
-      setRotationAngle(0);
+    if (!activeCandidate) return;
+    if (lastSyncedCandidateIdRef.current === activeCandidate.id) return;
+    lastSyncedCandidateIdRef.current = activeCandidate.id;
+
+    setSponsorCodeInput(activeCandidate.employer?.sponsorCode || '#944135');
+    setCaseOrderIdInput(activeCandidate.siriCaseOrder?.caseOrderId || `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`);
+    const kycDocs = activeCandidate.documents.filter((d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin));
+    if (kycDocs.length > 0) {
+      setSelectedDocId(kycDocs[0].id);
+    } else if (activeCandidate.documents.length > 0) {
+      setSelectedDocId(activeCandidate.documents[0].id);
     }
-  }, [selectedCandidateId, activeCandidate?.id, adminCrmMetadata]);
+    setCrmNotes(adminCrmMetadata[activeCandidate.id]?.notes || '');
+    const existingPri = adminCrmMetadata[activeCandidate.id]?.priority || 'Normal';
+    setCrmPriority(existingPri === 'High Priority' ? 'High' : existingPri === 'On Hold' ? 'Urgent' : existingPri);
+    setZoomLevel(100);
+    setRotationAngle(0);
+
+    if (typeof window !== 'undefined' && sessionStorage.getItem('dmrec_admin_dispatch_open_candidate') === activeCandidate.id) {
+      setIsDispatchModalOpen(true);
+    }
+  }, [activeCandidate?.id, adminCrmMetadata]);
+
+  const openDispatchModal = () => {
+    if (typeof window !== 'undefined' && activeCandidate?.id) {
+      sessionStorage.setItem('dmrec_admin_dispatch_open_candidate', activeCandidate.id);
+    }
+    setIsDispatchModalOpen(true);
+  };
+
+  const closeDispatchModal = () => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('dmrec_admin_dispatch_open_candidate');
+    }
+    setIsDispatchModalOpen(false);
+  };
 
   const needsSeed = ['dk3430143@gmail.com', 'madanadhikari65@gmail.com'].some(
     (email) => !candidates.some((candidate) => candidate.email.toLowerCase() === email)
@@ -1343,7 +1365,7 @@ Please log in to complete your KYC declaration and review official documents.`;
 
                   <button
                     type="button"
-                    onClick={() => setIsDispatchModalOpen(true)}
+                    onClick={openDispatchModal}
                     className="px-3 py-1.5 text-xs font-bold rounded-xl bg-brand-primary hover:bg-brand-secondary text-white shadow-sm flex items-center gap-1.5 transition-colors"
                   >
                     <Send className="w-3.5 h-3.5" />
@@ -1822,7 +1844,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                       </span>
                       <button
                         type="button"
-                        onClick={() => setIsDispatchModalOpen(true)}
+                        onClick={openDispatchModal}
                         className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
                       >
                         + Dispatch Doc
@@ -2080,7 +2102,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                   candidate={activeCandidate}
                   actor={user.name}
                   activeTab="dispatched"
-                  onOpenDispatchModal={() => setIsDispatchModalOpen(true)}
+                  onOpenDispatchModal={openDispatchModal}
                 />
               </div>
             )}
@@ -2475,7 +2497,7 @@ Please log in to complete your KYC declaration and review official documents.`;
       {/* Dispatch Document Modal */}
       <DispatchDocModal
         isOpen={isDispatchModalOpen}
-        onClose={() => setIsDispatchModalOpen(false)}
+        onClose={closeDispatchModal}
         candidate={activeCandidate}
       />
 

@@ -25,7 +25,12 @@ import {
 } from '@/types';
 import { compressImageFile } from '@/utils/imageCompression';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
-import { createEphemeralSupabaseClient, getSignedDocumentUrl, supabase } from '@/lib/supabase';
+import {
+  buildCandidateStoragePath,
+  createEphemeralSupabaseClient,
+  getSignedDocumentUrl,
+  supabase,
+} from '@/lib/supabase';
 
 interface PortalStoreContextType {
   candidates: CandidateRecord[];
@@ -224,8 +229,7 @@ const uploadDocumentData = async (
   const blob = fileData.startsWith('data:')
     ? await (await fetch(fileData)).blob()
     : new Blob([Uint8Array.from(atob(fileData), (character) => character.charCodeAt(0))]);
-  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `${candidateId}/${isAdminUpload ? 'admin_' : pathPrefix}${Date.now()}_${safeName}`;
+  const storagePath = buildCandidateStoragePath(candidateId, fileName, isAdminUpload ? 'admin_' : pathPrefix);
   const { error } = await supabase.storage.from('dossier-documents').upload(storagePath, blob, {
     contentType: blob.type || 'application/octet-stream',
     upsert: false,
@@ -235,10 +239,12 @@ const uploadDocumentData = async (
 };
 
 const persistCandidateDiff = async (previous: CandidateRecord | undefined, candidate: CandidateRecord) => {
-  const profileResult = previous
-    ? await supabase.from('candidates').update(toCandidateRow(candidate)).eq('id', candidate.id)
-    : await supabase.from('candidates').upsert(toCandidateRow(candidate), { onConflict: 'id' });
-  if (profileResult.error) throw profileResult.error;
+  const { error: profileUpsertError } = await supabase
+    .from('candidates')
+    .upsert(toCandidateRow(candidate), { onConflict: 'id' })
+    .select('id')
+    .maybeSingle();
+  if (profileUpsertError) throw profileUpsertError;
 
   const oldDocuments = new Map((previous?.documents || []).map((document) => [document.id, document]));
   for (const document of candidate.documents) {
@@ -388,7 +394,9 @@ const mapCandidateRow = async (
   }
   let signatureDataUrl = base.signatureDataUrl;
   const signatureLog = auditLogs.find((item) => item.action === 'Biometric Canvas Signature Recorded');
-  if (signatureLog) {
+  if (kycData.process?.signatureStoragePath) {
+    signatureDataUrl = await getSignedDocumentUrl(kycData.process.signatureStoragePath);
+  } else if (signatureLog) {
     try {
       const signatureDetails = JSON.parse(signatureLog.details);
       if (signatureDetails.storage_path) signatureDataUrl = await getSignedDocumentUrl(signatureDetails.storage_path);
@@ -396,6 +404,10 @@ const mapCandidateRow = async (
       signatureDataUrl = base.signatureDataUrl;
     }
   }
+  const mergedExtendedKyc: Partial<NepalKycDetails> = {
+    ...kycData.extended,
+    ...(row.gender ? { gender: kycData.extended?.gender || String(row.gender) } : {}),
+  };
   return {
     ...base,
     id: row.id,
@@ -418,7 +430,7 @@ const mapCandidateRow = async (
     accountRejectionReason: row.account_status === 'rejected' ? kycData.rejectionNote || undefined : undefined,
     kycStatus: row.kyc_status,
     kycNote: kycData.rejectionNote,
-    extendedKyc: kycData.extended,
+    extendedKyc: mergedExtendedKyc,
     processMeta: kycData.process,
     avatarUrl,
     avatarStoragePath,
@@ -463,6 +475,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
   const [adminCrmMetadata, setAdminCrmMetadata] = useState<Record<string, AdminCrmMetadata>>({});
   const candidatesRef = useRef<CandidateRecord[]>([]);
+  const lastAuthUserIdRef = useRef<string | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string>('');
   const [isInitialized, setIsInitialized] = useState(false);
 
@@ -470,12 +483,18 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     try {
       const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError || !authData.user) {
+        if (authError && candidatesRef.current.length > 0) {
+          console.warn('Transient auth check issue during background refresh:', authError.message);
+          return;
+        }
+        lastAuthUserIdRef.current = null;
         setAdminCrmMetadata({});
         candidatesRef.current = [];
         setCandidates([]);
         setSelectedCandidateId('');
         return;
       }
+      lastAuthUserIdRef.current = authData.user.id;
 
       const { data: ownProfile, error: profileError } = await supabase
         .from('candidates')
@@ -546,9 +565,12 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         : hydrated[0]?.id || '');
     } catch (error) {
       console.error('Unable to load portal data from Supabase:', error);
-      setAdminCrmMetadata({});
-      candidatesRef.current = [];
-      setCandidates([]);
+      // Preserve loaded workspace data on transient background refetch errors so open modals/forms stay mounted
+      if (candidatesRef.current.length === 0) {
+        setAdminCrmMetadata({});
+        candidatesRef.current = [];
+        setCandidates([]);
+      }
     } finally {
       setIsInitialized(true);
     }
@@ -556,8 +578,25 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     void refreshStore();
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(() => {
-      setIsInitialized(false);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session?.user?.id) {
+        lastAuthUserIdRef.current = null;
+        candidatesRef.current = [];
+        setAdminCrmMetadata({});
+        setCandidates([]);
+        setSelectedCandidateId('');
+        setIsInitialized(true);
+        return;
+      }
+      // Never reset isInitialized or refetch on background TOKEN_REFRESHED / duplicate tab-focus SIGNED_IN
+      if (
+        event === 'TOKEN_REFRESHED' ||
+        event === 'USER_UPDATED' ||
+        session.user.id === lastAuthUserIdRef.current
+      ) {
+        return;
+      }
+      lastAuthUserIdRef.current = session.user.id;
       queueMicrotask(() => void refreshStore());
     });
     let realtimeChannel = supabase.channel(`portal-sync-${Math.random().toString(36).slice(2)}`);
@@ -598,26 +637,58 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     if (file.size > 10 * 1024 * 1024) throw new Error('Profile photo must be 10MB or smaller.');
 
+    const existingCandidate = candidatesRef.current.find((item) => item.id === candidateId);
+    if (
+      existingCandidate &&
+      ['verified', 'approved'].includes(String(existingCandidate.kycStatus || '').toLowerCase())
+    ) {
+      throw new Error('Your KYC dossier is already verified and locked by your coordinator.');
+    }
+
     const compression = await compressImageFile(file, { maxWidth: 600, maxHeight: 800, quality: 0.85 });
     const uploadFile = compression.file;
-    const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `${candidateId}/avatar_${Date.now()}_${safeName}`;
+    const storagePath = buildCandidateStoragePath(candidateId, uploadFile.name, 'avatar_');
     const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
       contentType: uploadFile.type,
       upsert: false,
     });
-    if (uploadError) throw uploadError;
-
-    const { error: profileError } = await supabase.from('candidates')
-      .update({ avatar_url: storagePath, kyc_status: 'pending' })
-      .eq('id', candidateId);
-    if (profileError) {
-      await supabase.storage.from('dossier-documents').remove([storagePath]);
-      throw profileError;
+    if (uploadError) {
+      throw new Error(`Photo storage upload failed: ${uploadError.message}`);
     }
 
-    const candidate = candidatesRef.current.find((item) => item.id === candidateId);
-    const actor = candidate?.name || 'Candidate';
+    const { data: authData } = await supabase.auth.getUser();
+    const fallbackEmail = existingCandidate?.email || authData.user?.email || '';
+    const fallbackName = existingCandidate?.name || fallbackEmail.split('@')[0] || 'Candidate';
+    const nextKycStatus: KycStatus =
+      existingCandidate?.kycStatus === 'submitted' ? 'submitted' : 'pending';
+
+    const upsertPayload: Record<string, unknown> = existingCandidate
+      ? toCandidateRow({
+          ...existingCandidate,
+          avatarStoragePath: storagePath,
+          kycStatus: nextKycStatus,
+        })
+      : {
+          id: candidateId,
+          email: fallbackEmail,
+          full_name: fallbackName,
+          role: 'candidate',
+          account_status: 'approved',
+          kyc_status: nextKycStatus,
+          avatar_url: storagePath,
+        };
+
+    const { error: profileError } = await supabase
+      .from('candidates')
+      .upsert(upsertPayload, { onConflict: 'id' })
+      .select('id')
+      .single();
+    if (profileError) {
+      await supabase.storage.from('dossier-documents').remove([storagePath]);
+      throw new Error(`Failed to save profile photo to database: ${profileError.message}`);
+    }
+
+    const actor = fallbackName;
     const auditDetails = `Candidate uploaded / replaced their biometric profile photo.${compression.wasCompressed ? ` (${compression.badgeText})` : ''}`;
     const { error: auditError } = await supabase.from('audit_logs').insert({
       candidate_id: candidateId,
@@ -625,7 +696,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       action: 'Candidate Updated KYC / Profile Photo',
       details: auditDetails,
     });
-    if (auditError) throw auditError;
+    if (auditError) {
+      console.warn('Non-fatal audit log error on avatar upload:', auditError.message);
+    }
 
     const signedUrl = await getSignedDocumentUrl(storagePath);
     const updated = candidatesRef.current.map((item) => item.id === candidateId
@@ -633,7 +706,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ...item,
           avatarStoragePath: storagePath,
           avatarUrl: signedUrl,
-          kycStatus: 'pending' as KycStatus,
+          kycStatus: nextKycStatus,
           auditLog: [{
             id: `avatar_${Date.now()}`,
             timestamp: new Date().toISOString(),
@@ -662,27 +735,45 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const compression = await compressImageFile(file, { maxWidth: 1800, maxHeight: 2400, quality: 0.82 });
     const uploadFile = compression.file;
-    const safeName = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `${candidateId}/${Date.now()}_${safeName}`;
+    const storagePath = buildCandidateStoragePath(candidateId, uploadFile.name);
     const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
       contentType: uploadFile.type,
       upsert: false,
     });
-    if (uploadError) throw uploadError;
+    if (uploadError) {
+      throw new Error(`Document storage upload failed: ${uploadError.message}`);
+    }
 
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
-    const existing = candidate?.documents.find((document) => document.id === existingDocumentId) || candidate?.documents.find((document) =>
-      document.title.toLowerCase() === name.toLowerCase() || document.category?.toLowerCase() === category.toLowerCase()
-    );
+    const existing =
+      candidate?.documents.find((document) => document.id === existingDocumentId) ||
+      candidate?.documents.find(
+        (document) =>
+          document.title.toLowerCase() === name.toLowerCase() ||
+          (Boolean(category) && document.category?.toLowerCase() === category.toLowerCase())
+      );
 
     let targetDocId = existing?.id;
     if (!targetDocId || !/^[0-9a-f-]{36}$/i.test(targetDocId)) {
-      const { data: foundRow } = await supabase.from('dossier_documents')
+      const { data: byNameRow } = await supabase
+        .from('dossier_documents')
         .select('id')
         .eq('candidate_id', candidateId)
-        .or(`name.ilike."${name}",category.ilike."${category}"`)
+        .eq('name', name)
+        .limit(1)
         .maybeSingle();
-      if (foundRow?.id) targetDocId = foundRow.id;
+      if (byNameRow?.id) {
+        targetDocId = byNameRow.id;
+      } else if (category) {
+        const { data: byCategoryRow } = await supabase
+          .from('dossier_documents')
+          .select('id')
+          .eq('candidate_id', candidateId)
+          .eq('category', category)
+          .limit(1)
+          .maybeSingle();
+        if (byCategoryRow?.id) targetDocId = byCategoryRow.id;
+      }
     }
 
     const row = {
@@ -698,11 +789,11 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       uploaded_at: new Date().toISOString(),
     };
     const documentResult = targetDocId && /^[0-9a-f-]{36}$/i.test(targetDocId)
-      ? await supabase.from('dossier_documents').update(row).eq('id', targetDocId)
-      : await supabase.from('dossier_documents').insert(row);
+      ? await supabase.from('dossier_documents').update(row).eq('id', targetDocId).select('id').single()
+      : await supabase.from('dossier_documents').insert(row).select('id').single();
     if (documentResult.error) {
       await supabase.storage.from('dossier-documents').remove([storagePath]);
-      throw documentResult.error;
+      throw new Error(`Database save failed for ${name}: ${documentResult.error.message}`);
     }
 
     const auditDetails = `Candidate uploaded / replaced ${name} (${uploadFile.name}) for caseworker review.${compression.wasCompressed ? ` (${compression.badgeText})` : ''}`;
@@ -712,7 +803,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       action: `Candidate Uploaded / Replaced Document: ${name}`,
       details: auditDetails,
     });
-    if (auditError) throw auditError;
+    if (auditError) {
+      console.warn('Non-fatal audit log error on document upload:', auditError.message);
+    }
     await refreshStore();
   };
 
@@ -810,10 +903,21 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       serviceFeeTransaction: transaction,
     };
     const status = 'Service Fee Receipt Submitted (Under Review)';
-    const { error: profileError } = await supabase.from('candidates').update({
-      subscription_status: status,
-      kyc_note: serializeKycNote({ ...candidate, processMeta }),
-    }).eq('id', candidateId);
+    const { error: profileError } = await supabase
+      .from('candidates')
+      .upsert(
+        toCandidateRow({
+          ...candidate,
+          processMeta,
+          actionRequired: {
+            ...(candidate.actionRequired || { facialTime: '', task: '' }),
+            subscription: status,
+          },
+        }),
+        { onConflict: 'id' }
+      )
+      .select('id')
+      .single();
     if (profileError) throw profileError;
 
     const { error: auditError } = await supabase.from('audit_logs').insert({
@@ -844,7 +948,22 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }).eq('id', receipt.id).eq('candidate_id', candidateId);
     if (documentError) throw documentError;
 
-    const { error: profileError } = await supabase.from('candidates').update({ subscription_status: status }).eq('id', candidateId);
+    const { error: profileError } = await supabase
+      .from('candidates')
+      .upsert(
+        toCandidateRow({
+          ...candidate,
+          denbarAccount: candidate.denbarAccount
+            ? { ...candidate.denbarAccount, status }
+            : { amount: '€0.00', status, vfsFee: 'Not applicable', linkedTo: 'Candidate account' },
+          actionRequired: candidate.actionRequired
+            ? { ...candidate.actionRequired, subscription: status }
+            : { facialTime: '', task: '', subscription: status },
+        }),
+        { onConflict: 'id' }
+      )
+      .select('id')
+      .single();
     if (profileError) throw profileError;
 
     const title = approved ? 'Service Fee Receipt Approved' : 'Service Fee Receipt Requires Correction';
@@ -960,9 +1079,11 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       messages: updatedMessages,
     };
 
-    const { error: profileError } = await supabase.from('candidates').update({
-      kyc_note: serializeKycNote({ ...candidate, processMeta }),
-    }).eq('id', candidateId);
+    const { error: profileError } = await supabase
+      .from('candidates')
+      .upsert(toCandidateRow({ ...candidate, processMeta }), { onConflict: 'id' })
+      .select('id')
+      .single();
     if (profileError) throw profileError;
 
     if (sender === 'coordinator') {
@@ -1005,9 +1126,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       messages: updatedMessages,
     };
 
-    await supabase.from('candidates').update({
-      kyc_note: serializeKycNote({ ...candidate, processMeta }),
-    }).eq('id', candidateId);
+    await supabase
+      .from('candidates')
+      .upsert(toCandidateRow({ ...candidate, processMeta }), { onConflict: 'id' });
 
     await refreshStore();
   };
@@ -1031,9 +1152,11 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       evaluation: fullEvaluation,
     };
 
-    const { error: profileError } = await supabase.from('candidates').update({
-      kyc_note: serializeKycNote({ ...candidate, processMeta }),
-    }).eq('id', candidateId);
+    const { error: profileError } = await supabase
+      .from('candidates')
+      .upsert(toCandidateRow({ ...candidate, processMeta }), { onConflict: 'id' })
+      .select('id')
+      .single();
     if (profileError) throw profileError;
 
     const totalScore =
@@ -1061,9 +1184,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       prepChecklist: checklist,
     };
 
-    await supabase.from('candidates').update({
-      kyc_note: serializeKycNote({ ...candidate, processMeta }),
-    }).eq('id', candidateId);
+    await supabase
+      .from('candidates')
+      .upsert(toCandidateRow({ ...candidate, processMeta }), { onConflict: 'id' });
 
     await refreshStore();
   };
@@ -1849,32 +1972,138 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     saveToStorage(updated);
   };
 
-  // Candidate updates their personal KYC data
+  // Candidate updates their personal Basic Details & KYC data (ALWAYS uses upsert so missing rows never fail)
   const updateCandidateKyc = async (candidateId: string, data: Partial<CandidateRecord>) => {
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        const notif = pushNotification(
-          c,
-          'KYC Dossier Updated',
-          'Your updated identity information has been submitted for caseworker review.',
-          'info'
-        );
-        const log = createAuditEntry(
-          `${data.name || c.name} (Applicant)`,
-          'Candidate Updated KYC / Profile Photo',
-          'Applicant updated personal identity and biometric data.'
-        );
-        return {
-          ...c,
-          ...data,
-          kycStatus: 'pending' as KycStatus,
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+    let existingCandidate = candidatesRef.current.find((item) => item.id === candidateId);
+
+    if (!existingCandidate) {
+      const { data: dbRow } = await supabase
+        .from('candidates')
+        .select('*')
+        .eq('id', candidateId)
+        .maybeSingle();
+      if (dbRow) {
+        existingCandidate = await mapCandidateRow(dbRow, [], [], []);
       }
-      return c;
-    });
-    await saveToStorage(updated, true);
+    }
+
+    if (
+      existingCandidate &&
+      ['verified', 'approved'].includes(String(existingCandidate.kycStatus || '').toLowerCase())
+    ) {
+      throw new Error('Your KYC dossier is already verified and locked by your coordinator.');
+    }
+
+    const { data: authData } = await supabase.auth.getUser();
+    const authUser = authData.user;
+    const baseTemplate = INITIAL_CANDIDATES[existingCandidate?.schemeType === 'seasonal_agriculture' ? 1 : 0];
+    const baseCandidate: CandidateRecord = existingCandidate || {
+      ...baseTemplate,
+      id: candidateId,
+      email: data.email || authUser?.email || '',
+      name: data.name || authUser?.email?.split('@')[0] || 'Candidate',
+      passportNumber: '',
+      passportExpiry: '',
+      dob: '',
+      nationality: data.nationality || 'Nepalese',
+      permanentAddress: '',
+      phone: '',
+      accountStatus: 'approved',
+      kycStatus: 'pending',
+      kycNote: '',
+      documents: [],
+      notifications: [],
+      auditLog: [],
+    };
+
+    let nextSignatureStoragePath = baseCandidate.processMeta?.signatureStoragePath;
+    if (
+      data.signatureDataUrl &&
+      data.signatureDataUrl.startsWith('data:') &&
+      data.signatureDataUrl !== baseCandidate.signatureDataUrl
+    ) {
+      nextSignatureStoragePath = await uploadDocumentData(
+        candidateId,
+        'candidate-signature.png',
+        data.signatureDataUrl,
+        false,
+        'signature_'
+      );
+    }
+
+    const nextProcessMeta: CandidateProcessMetadata = {
+      ...(baseCandidate.processMeta || {}),
+      ...(data.processMeta || {}),
+      ...(nextSignatureStoragePath ? { signatureStoragePath: nextSignatureStoragePath } : {}),
+    };
+
+    const mergedPassportNumber =
+      data.passportNumber !== undefined ? data.passportNumber : baseCandidate.passportNumber;
+    const nextKycStatus: KycStatus =
+      data.kycStatus || (mergedPassportNumber?.trim() ? 'submitted' : 'pending');
+
+    const mergedCandidate: CandidateRecord = {
+      ...baseCandidate,
+      ...data,
+      id: candidateId,
+      email: (data.email ?? baseCandidate.email).trim().toLowerCase(),
+      name: (data.name ?? baseCandidate.name).trim(),
+      kycStatus: nextKycStatus,
+      kycNote: nextKycStatus === 'submitted' ? '' : (data.kycNote ?? baseCandidate.kycNote ?? ''),
+      extendedKyc: {
+        ...(baseCandidate.extendedKyc || {}),
+        ...(data.extendedKyc || {}),
+      },
+      processMeta: nextProcessMeta,
+    };
+
+    const upsertRow = toCandidateRow(mergedCandidate);
+    const { error: upsertError } = await supabase
+      .from('candidates')
+      .upsert(upsertRow, { onConflict: 'id' })
+      .select('id')
+      .single();
+    if (upsertError) {
+      throw new Error(`Unable to save profile/KYC to database: ${upsertError.message}`);
+    }
+
+    const actorName = `${mergedCandidate.name || 'Candidate'} (Applicant)`;
+    const notifTitle = nextKycStatus === 'submitted' ? 'KYC Dossier Submitted' : 'Basic Profile Details Saved';
+    const notifMsg =
+      nextKycStatus === 'submitted'
+        ? 'Your updated identity information and KYC dossier have been submitted for caseworker verification.'
+        : 'Your basic contact and profile details were saved.';
+
+    const writeOps: PromiseLike<unknown>[] = [
+      supabase.from('notifications').insert({
+        candidate_id: candidateId,
+        title: notifTitle,
+        message: notifMsg,
+        is_read: false,
+      }),
+      supabase.from('audit_logs').insert({
+        candidate_id: candidateId,
+        actor: actorName,
+        action: 'Candidate Updated KYC / Profile Photo',
+        details:
+          nextKycStatus === 'submitted'
+            ? 'Applicant saved and submitted KYC identity profile for review.'
+            : 'Applicant updated Basic Details & Contact profile.',
+      }),
+    ];
+    if (nextSignatureStoragePath && data.signatureDataUrl?.startsWith('data:')) {
+      writeOps.push(
+        supabase.from('audit_logs').insert({
+          candidate_id: candidateId,
+          actor: actorName,
+          action: 'Biometric Canvas Signature Recorded',
+          details: JSON.stringify({ storage_path: nextSignatureStoragePath }),
+        })
+      );
+    }
+    await Promise.all(writeOps);
+
+    await refreshStore();
   };
 
   // Gated Stage Controller
@@ -2302,7 +2531,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const saveCandidateSignature = (candidateId: string, signatureDataUrl: string) => {
-    const updated = candidates.map((c) => {
+    const updated = candidatesRef.current.map((c) => {
       if (c.id === candidateId) {
         const log = createAuditEntry(
           `${c.name} (Applicant)`,
@@ -2318,7 +2547,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       return c;
     });
-    saveToStorage(updated);
+    void saveToStorage(updated);
   };
 
   const toggleChecklistItem = (candidateId: string, checkId: string) => {

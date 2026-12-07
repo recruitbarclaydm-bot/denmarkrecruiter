@@ -13,7 +13,7 @@ export interface StageItem {
 }
 
 export type AccountStatus = 'pending_approval' | 'approved' | 'rejected' | 'suspended' | 'hold';
-export type KycStatus = 'pending' | 'submitted' | 'verified' | 'rejected';
+export type KycStatus = 'unverified' | 'incomplete' | 'pending' | 'submitted' | 'verified' | 'approved' | 'rejected';
 export type SchemeType = 'siri_herdsman' | 'seasonal_agriculture';
 
 export interface AuditLogEntry {
@@ -163,6 +163,7 @@ export interface CandidateProcessMetadata {
   evaluation?: CandidateEvaluationScorecard;
   messages?: DirectCoordinatorMessage[];
   prepChecklist?: InterviewPreparationChecklist;
+  signatureStoragePath?: string;
 }
 
 export interface AdminCrmMetadata {

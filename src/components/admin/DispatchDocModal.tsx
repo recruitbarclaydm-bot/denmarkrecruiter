@@ -1,11 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { CandidateRecord } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { X, Send, FileText, DollarSign, Upload, RefreshCw } from 'lucide-react';
+import { X, Send, DollarSign, Upload, RefreshCw } from 'lucide-react';
 
 interface DispatchDocModalProps {
   isOpen: boolean;
@@ -21,6 +21,14 @@ const TITLE_PRESETS = [
   'Custom',
 ] as const;
 
+interface DispatchDraft {
+  selectedTitleOption: string;
+  customTitle: string;
+  purpose: string;
+  paymentAmount: string;
+  currency: 'EUR' | 'NPR' | 'USD';
+}
+
 export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
   isOpen,
   onClose,
@@ -30,6 +38,10 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
   const { user } = useAuth();
   const { showToast } = useToast();
 
+  const draftKey = `dmrec_admin_dispatch_draft_${candidate.id}`;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hydratedDraftKeyRef = useRef<string | null>(null);
+
   const [selectedTitleOption, setSelectedTitleOption] = useState<string>('Employment Contract');
   const [customTitle, setCustomTitle] = useState('');
   const [purpose, setPurpose] = useState('');
@@ -37,6 +49,51 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
   const [currency, setCurrency] = useState<'EUR' | 'NPR' | 'USD'>('EUR');
   const [attachedFile, setAttachedFile] = useState<File | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Restore saved draft from sessionStorage when opening modal for this candidate
+  useEffect(() => {
+    if (!isOpen) {
+      hydratedDraftKeyRef.current = null;
+      return;
+    }
+    if (hydratedDraftKeyRef.current === draftKey) return;
+    hydratedDraftKeyRef.current = draftKey;
+
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = sessionStorage.getItem(draftKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<DispatchDraft>;
+        if (typeof parsed.selectedTitleOption === 'string') setSelectedTitleOption(parsed.selectedTitleOption);
+        if (typeof parsed.customTitle === 'string') setCustomTitle(parsed.customTitle);
+        if (typeof parsed.purpose === 'string') setPurpose(parsed.purpose);
+        if (typeof parsed.paymentAmount === 'string') setPaymentAmount(parsed.paymentAmount);
+        if (parsed.currency === 'EUR' || parsed.currency === 'NPR' || parsed.currency === 'USD') {
+          setCurrency(parsed.currency);
+        }
+      }
+    } catch {
+      // Ignore malformed sessionStorage draft
+    }
+  }, [isOpen, draftKey]);
+
+  // Auto-save form draft to sessionStorage as coordinator types/selects
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined') return;
+    if (hydratedDraftKeyRef.current !== draftKey) return;
+    try {
+      const payload: DispatchDraft = {
+        selectedTitleOption,
+        customTitle,
+        purpose,
+        paymentAmount,
+        currency,
+      };
+      sessionStorage.setItem(draftKey, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [isOpen, draftKey, selectedTitleOption, customTitle, purpose, paymentAmount, currency]);
 
   if (!isOpen) return null;
 
@@ -46,7 +103,7 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
     const file = event.target.files?.[0];
     if (!file) return;
     if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      showToast('Please select a PDF, JPG, or PNG file.', 'error');
+      showToast('Please select a PDF, JPG, PNG, or WEBP file.', 'error');
       event.target.value = '';
       return;
     }
@@ -58,13 +115,23 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
     setAttachedFile(file);
   };
 
-  const resetForm = () => {
+  const clearDraftAndResetForm = () => {
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem(draftKey);
+    }
     setSelectedTitleOption('Employment Contract');
     setCustomTitle('');
     setPurpose('');
     setPaymentAmount('');
     setCurrency('EUR');
     setAttachedFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleExplicitCancelOrClose = () => {
+    if (isSubmitting) return;
+    clearDraftAndResetForm();
+    onClose();
   };
 
   const handleDispatch = async (e: React.FormEvent) => {
@@ -78,7 +145,7 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
       return;
     }
     if (!attachedFile) {
-      showToast('Please attach the official PDF, JPG, or PNG file.', 'error');
+      showToast('Please attach the official PDF, JPG, PNG, or WEBP file.', 'error');
       return;
     }
 
@@ -99,7 +166,7 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
         user?.name || 'Coordinator Desk'
       );
       showToast(`Dispatched "${finalTitle}" to ${candidate.name}'s portal.`, 'success');
-      resetForm();
+      clearDraftAndResetForm();
       onClose();
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Unable to dispatch document.', 'error');
@@ -122,14 +189,16 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
                 Dispatch Document &amp; Action Request
               </h2>
               <p className="text-xs text-slate-500">
-                Candidate: <strong>{candidate.name}</strong> ({candidate.passportNumber})
+                Candidate: <strong>{candidate.name}</strong> ({candidate.passportNumber || 'No passport'})
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+            onClick={handleExplicitCancelOrClose}
+            disabled={isSubmitting}
+            aria-label="Close modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
@@ -211,35 +280,36 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
             </p>
           </div>
 
-          {/* 4. Attach Official File */}
+          {/* 4. Attach Official File (Decoupled button + ref input to prevent accidental form submit/reset) */}
           <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              4. Attach Official File (PDF, JPG, PNG up to 5MB) *
-            </label>
-            <label className="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800/40 hover:border-emerald-500 cursor-pointer transition-colors">
+            <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              4. Attach Official File (PDF, JPG, PNG, WEBP up to 5MB) *
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                fileInputRef.current?.click();
+              }}
+              className="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800/40 hover:border-emerald-500 cursor-pointer transition-colors"
+            >
               <Upload className="w-6 h-6 text-slate-400 mb-1.5" />
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {attachedFile ? attachedFile.name : 'Click to attach PDF, JPG, or PNG'}
+                {attachedFile ? attachedFile.name : 'Click to attach PDF, JPG, PNG, or WEBP'}
               </span>
               <span className="text-[10px] text-slate-400 mt-0.5">
                 {attachedFile
                   ? `${(attachedFile.size / 1024).toFixed(1)} KB ready`
                   : 'Max 5MB · Uploaded securely to private bucket'}
               </span>
-              <input
-                type="file"
-                accept="application/pdf,image/jpeg,image/png"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-            </label>
+            </button>
           </div>
 
           {/* Actions */}
           <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleExplicitCancelOrClose}
               disabled={isSubmitting}
               className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
@@ -248,13 +318,22 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
             <button
               type="submit"
               disabled={isSubmitting || !attachedFile}
-              className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm flex items-center gap-2 transition-colors disabled:opacity-50"
             >
               {isSubmitting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               <span>{isSubmitting ? 'Dispatching...' : 'Dispatch to Candidate'}</span>
             </button>
           </div>
         </form>
+
+        {/* File input kept outside <form> so native picker actions never interfere with form submission */}
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+          onChange={handleFileChange}
+          className="hidden"
+        />
       </div>
     </div>
   );

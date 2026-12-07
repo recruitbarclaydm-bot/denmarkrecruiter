@@ -14,11 +14,12 @@ import { CandidateProcessPanel } from '@/components/portal/CandidateProcessPanel
 import { SignatureModal } from '@/components/portal/SignatureModal';
 import { DocumentSigningModal } from '@/components/portal/DocumentSigningModal';
 import { WelcomeKycModal, WelcomeKycModalMode } from '@/components/portal/WelcomeKycModal';
+import { VerifiedKycDossierView } from '@/components/portal/VerifiedKycDossierView';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
 import { generateDocumentPdf } from '@/lib/pdfGenerator';
-import { getSignedDocumentUrl, supabase } from '@/lib/supabase';
+import { getSignedDocumentUrl, resolveStorageUrlOrThrow, supabase } from '@/lib/supabase';
 import { compressImageFile } from '@/utils/imageCompression';
 import { COUNTRY_DIAL_CODES } from '@/data/countryDialCodes';
 import { CandidateRecord, DocumentRecord, NepalKycDetails } from '@/types';
@@ -187,7 +188,7 @@ const matchesSlot = (document: DocumentRecord, slot: (typeof coreDocumentSlots)[
 
 export default function CandidatePortalPage() {
   const router = useRouter();
-  const { user, isAuthInitialized } = useAuth();
+  const { user, isAuthInitialized, refreshAuthUser } = useAuth();
   const {
     candidates,
     uploadCandidateAvatar,
@@ -195,7 +196,6 @@ export default function CandidatePortalPage() {
     updateCandidateKyc,
     sendDirectMessage,
     markMessagesAsRead,
-    saveCandidateSignature,
     submitDispatchedDocResponse,
   } = usePortalStore();
   const { t } = useLanguage();
@@ -228,9 +228,16 @@ export default function CandidatePortalPage() {
   const [uploadingSlotId, setUploadingSlotId] = useState<string | null>(null);
   const slotFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // KYC Form state
+  // KYC Form state & tab-switch draft persistence
   const [kycForm, setKycForm] = useState<KycFormValues | null>(null);
+  const [isSavingBasicDetails, setIsSavingBasicDetails] = useState(false);
   const [isSavingKyc, setIsSavingKyc] = useState(false);
+  const [kycFormError, setKycFormError] = useState('');
+  const [kycFieldErrors, setKycFieldErrors] = useState<Record<string, string>>({});
+  const [slotUploadError, setSlotUploadError] = useState('');
+  const hydratedKycCandidateIdRef = useRef<string | null>(null);
+  const isKycDraftDirtyRef = useRef(false);
+  const lastServerFormJsonRef = useRef<string>('');
 
   // Signature Pad state
   const [signatureMode, setSignatureMode] = useState<'draw' | 'upload'>('draw');
@@ -250,23 +257,85 @@ export default function CandidatePortalPage() {
     ? candidates.find((c) => c.email.toLowerCase() === user.email.toLowerCase())
     : null;
 
-  // Initialize KYC form when candidate loads/updates
+  // Initialize KYC form & activeTab cleanly per candidate, restoring any sessionStorage draft
   useEffect(() => {
-    if (candidate) {
-      setKycForm(getFormValues(candidate));
+    if (!candidate) return;
+    const draftKey = `dmrec_portal_kyc_draft_${candidate.id}`;
+    const tabKey = `dmrec_portal_active_tab_${candidate.id}`;
+    const serverValues = getFormValues(candidate);
+    const serverJson = JSON.stringify(serverValues);
+
+    if (hydratedKycCandidateIdRef.current !== candidate.id) {
+      hydratedKycCandidateIdRef.current = candidate.id;
+      lastServerFormJsonRef.current = serverJson;
+
+      if (typeof window !== 'undefined') {
+        const savedTab = sessionStorage.getItem(tabKey);
+        if (
+          savedTab === 'overview' ||
+          savedTab === 'actions' ||
+          savedTab === 'kyc' ||
+          savedTab === 'documents' ||
+          savedTab === 'appointments' ||
+          savedTab === 'support'
+        ) {
+          setActiveTab(savedTab);
+        }
+
+        try {
+          const rawDraft = sessionStorage.getItem(draftKey);
+          if (rawDraft) {
+            const parsedDraft = JSON.parse(rawDraft) as Partial<KycFormValues>;
+            isKycDraftDirtyRef.current = true;
+            setKycForm({ ...serverValues, ...parsedDraft });
+            return;
+          }
+        } catch {
+          // Ignore malformed draft
+        }
+      }
+
+      isKycDraftDirtyRef.current = false;
+      setKycForm(serverValues);
+      return;
     }
-  }, [
-    candidate?.id,
-    candidate?.name,
-    candidate?.email,
-    candidate?.dob,
-    candidate?.phone,
-    candidate?.passportNumber,
-    candidate?.passportExpiry,
-    candidate?.signatureDataUrl,
-    candidate?.extendedKyc,
-    candidate?.workExperienceSummary,
-  ]);
+
+    // Background refetch: never overwrite unsaved user edits
+    if (!isKycDraftDirtyRef.current && serverJson !== lastServerFormJsonRef.current) {
+      lastServerFormJsonRef.current = serverJson;
+      setKycForm(serverValues);
+    }
+  }, [candidate]);
+
+  // Persist activeTab to sessionStorage
+  useEffect(() => {
+    if (!candidate?.id || typeof window === 'undefined') return;
+    if (hydratedKycCandidateIdRef.current !== candidate.id) return;
+    try {
+      sessionStorage.setItem(`dmrec_portal_active_tab_${candidate.id}`, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab, candidate?.id]);
+
+  // Auto-save KYC form draft to sessionStorage whenever edited
+  useEffect(() => {
+    if (!candidate?.id || !kycForm || typeof window === 'undefined') return;
+    if (hydratedKycCandidateIdRef.current !== candidate.id) return;
+    const draftKey = `dmrec_portal_kyc_draft_${candidate.id}`;
+    const currentJson = JSON.stringify(kycForm);
+    if (currentJson === lastServerFormJsonRef.current) {
+      isKycDraftDirtyRef.current = false;
+      sessionStorage.removeItem(draftKey);
+      return;
+    }
+    isKycDraftDirtyRef.current = true;
+    try {
+      sessionStorage.setItem(draftKey, currentJson);
+    } catch {
+      // Ignore quota errors (e.g. very large signature data URL)
+    }
+  }, [kycForm, candidate?.id]);
 
   // Mark messages as read when viewing support tab
   useEffect(() => {
@@ -387,7 +456,7 @@ export default function CandidatePortalPage() {
     return () => {
       cancelled = true;
     };
-  }, [isAuthInitialized, user, candidate]);
+  }, [isAuthInitialized, user?.id, user?.role, candidate?.id]);
 
   if (!candidate || !kycForm) return null;
 
@@ -413,13 +482,41 @@ export default function CandidatePortalPage() {
     showToast(`Downloaded: ${doc.title}.pdf`, 'success');
   };
 
+  const rawKycStatus = String(candidate.kycStatus || 'pending').toLowerCase();
+  const isKycVerified = rawKycStatus === 'verified' || rawKycStatus === 'approved';
+
   const previewDocument = async (document: DocumentRecord) => {
     if (document.storagePath) {
       const previewTab = window.open('about:blank', '_blank');
-      const url = await getSignedDocumentUrl(document.storagePath);
-      if (previewTab) previewTab.location.href = url;
+      try {
+        const url = await resolveStorageUrlOrThrow(document.storagePath);
+        if (previewTab) previewTab.location.href = url;
+      } catch (err) {
+        previewTab?.close();
+        showToast(err instanceof Error ? err.message : 'Unable to open document preview.', 'error');
+      }
     } else {
       setActiveDocForPreview(document);
+    }
+  };
+
+  const downloadStorageDocument = async (document: DocumentRecord) => {
+    if (!document.storagePath) {
+      await handleQuickDownloadDoc(document);
+      return;
+    }
+    try {
+      const url = await resolveStorageUrlOrThrow(document.storagePath);
+      const anchor = window.document.createElement('a');
+      anchor.href = url;
+      anchor.download = document.filename || `${document.title.replace(/\s+/g, '_')}.pdf`;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      window.document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to download document.', 'error');
     }
   };
 
@@ -427,13 +524,22 @@ export default function CandidatePortalPage() {
   const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (isKycVerified) {
+      showToast('Your KYC dossier is verified and locked by your coordinator.', 'error');
+      e.target.value = '';
+      return;
+    }
+    setKycFormError('');
     setIsUploadingAvatar(true);
     try {
       const comp = await compressImageFile(file, { maxWidth: 600, maxHeight: 800, quality: 0.85 });
       await uploadCandidateAvatar(candidate.id, comp.file);
+      await refreshAuthUser();
       showToast(comp.wasCompressed ? `Biometric photo updated! (${comp.badgeText})` : 'Biometric photo updated successfully.', 'success');
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to upload photo.', 'error');
+      const msg = error instanceof Error ? error.message : 'Unable to upload photo.';
+      setKycFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsUploadingAvatar(false);
       e.target.value = '';
@@ -539,6 +645,11 @@ export default function CandidatePortalPage() {
 
   // Document Vault Upload
   const triggerSlotUpload = (slotId: string) => {
+    if (isKycVerified) {
+      showToast('Your KYC dossier is verified and locked by your coordinator.', 'error');
+      return;
+    }
+    setSlotUploadError('');
     setTargetSlotId(slotId);
     slotFileInputRef.current?.click();
   };
@@ -548,14 +659,19 @@ export default function CandidatePortalPage() {
     const slot = coreDocumentSlots.find((s) => s.id === targetSlotId);
     if (!file || !slot) return;
 
+    setSlotUploadError('');
     setUploadingSlotId(slot.id);
     const existing = candidate.documents.find((d) => matchesSlot(d, slot));
     try {
       const comp = await compressImageFile(file, { maxWidth: 1800, maxHeight: 2400, quality: 0.82 });
       await uploadCoreDocument(candidate.id, slot.name, slot.category, comp.file, existing?.id);
+      await refreshAuthUser();
       showToast(comp.wasCompressed ? `${slot.name} uploaded! (${comp.badgeText})` : `${slot.name} uploaded for caseworker audit.`, 'success');
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to upload document.', 'error');
+      const msg = error instanceof Error ? error.message : 'Unable to upload document.';
+      setSlotUploadError(msg);
+      setKycFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setUploadingSlotId(null);
       setTargetSlotId(null);
@@ -563,9 +679,103 @@ export default function CandidatePortalPage() {
     }
   };
 
-  // KYC Save Handler
+  // Save Basic Details (Section 1 independent upsert so candidates can save profile immediately)
+  const handleSaveBasicDetails = async () => {
+    if (isKycVerified) {
+      showToast('Your KYC dossier is verified and locked by your coordinator.', 'error');
+      return;
+    }
+    setKycFormError('');
+    const errs: Record<string, string> = {};
+    if (!kycForm.full_name.trim()) errs.full_name = 'Full Legal Name is required.';
+    if (!kycForm.email.trim() || !kycForm.email.includes('@')) errs.email = 'Valid email address is required.';
+    if (!kycForm.dob.trim()) errs.dob = 'Date of Birth is required.';
+    if (!kycForm.nationality.trim()) errs.nationality = 'Nationality is required.';
+    if (!kycForm.phone_number.trim()) errs.phone_number = 'Mobile phone number is required.';
+    if (!kycForm.address.trim()) errs.address = 'Permanent address is required.';
+
+    if (Object.keys(errs).length > 0) {
+      setKycFieldErrors(errs);
+      const firstMsg = Object.values(errs)[0];
+      setKycFormError(firstMsg);
+      showToast(firstMsg, 'error');
+      return;
+    }
+
+    setKycFieldErrors({});
+    setIsSavingBasicDetails(true);
+    const combinedPhone = `${kycForm.dial_code}-${kycForm.phone_number.trim()}`;
+    try {
+      await updateCandidateKyc(candidate.id, {
+        name: kycForm.full_name.trim(),
+        email: kycForm.email.trim(),
+        dob: kycForm.dob.trim(),
+        nationality: kycForm.nationality.trim(),
+        permanentAddress: kycForm.address.trim(),
+        phone: combinedPhone,
+        kycStatus: candidate.passportNumber?.trim() || candidate.kycStatus === 'submitted' ? 'submitted' : 'pending',
+        extendedKyc: {
+          ...candidate.extendedKyc,
+          marital_status: kycForm.marital_status,
+          gender: kycForm.gender,
+        },
+      });
+      await refreshAuthUser();
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(`dmrec_portal_kyc_draft_${candidate.id}`);
+      }
+      isKycDraftDirtyRef.current = false;
+      lastServerFormJsonRef.current = JSON.stringify(kycForm);
+      showToast('Basic profile details saved cleanly!', 'success');
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Unable to save basic details.';
+      setKycFormError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsSavingBasicDetails(false);
+    }
+  };
+
+  // Full KYC Save & Submit Handler
   const handleSaveKyc = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isKycVerified) {
+      showToast('Your KYC dossier is verified and locked by your coordinator.', 'error');
+      return;
+    }
+
+    setKycFormError('');
+    const errs: Record<string, string> = {};
+    if (!kycForm.full_name.trim()) errs.full_name = 'Full Legal Name is required.';
+    if (!kycForm.email.trim() || !kycForm.email.includes('@')) errs.email = 'Valid Email ID is required.';
+    if (!kycForm.dob.trim()) errs.dob = 'Date of Birth is required.';
+    if (!kycForm.nationality.trim()) errs.nationality = 'Nationality is required.';
+    if (!kycForm.gender.trim()) errs.gender = 'Please select your gender.';
+    if (!kycForm.marital_status.trim()) errs.marital_status = 'Please select your marital status.';
+    if (!kycForm.phone_number.trim()) errs.phone_number = 'Mobile Phone is required.';
+    if (!kycForm.address.trim()) errs.address = 'Permanent Address is required.';
+    if (!kycForm.passport_number.trim()) errs.passport_number = 'Passport Number is required.';
+    if (!kycForm.passport_expiry.trim()) errs.passport_expiry = 'Passport Expiry Date is required.';
+    if (!kycForm.citizenship_number.trim()) errs.citizenship_number = 'Citizenship Number is required.';
+    if (!kycForm.father_name.trim()) errs.father_name = "Father's Full Name is required.";
+    if (!kycForm.mother_name.trim()) errs.mother_name = "Mother's Full Name is required.";
+    if (!kycForm.emergency_contact_name.trim()) errs.emergency_contact_name = 'Emergency Contact Name is required.';
+    if (!kycForm.emergency_contact_relation.trim()) errs.emergency_contact_relation = 'Relationship is required.';
+    if (!kycForm.emergency_contact_phone.trim()) errs.emergency_contact_phone = 'Emergency Contact Phone is required.';
+    if (!kycForm.education_level.trim()) errs.education_level = 'Please select education level.';
+    if (kycForm.work_experience_years === '') errs.work_experience_years = 'Years of experience is required.';
+    if (!kycForm.previous_schengen_visa.trim()) errs.previous_schengen_visa = 'Please select Schengen travel history.';
+    if (!kycForm.work_skills_summary.trim()) errs.work_skills_summary = 'Work experience & skills summary is required.';
+
+    if (Object.keys(errs).length > 0) {
+      setKycFieldErrors(errs);
+      const firstMsg = Object.values(errs)[0];
+      setKycFormError(`Please complete all required fields: ${firstMsg}`);
+      showToast(firstMsg, 'error');
+      return;
+    }
+
+    setKycFieldErrors({});
     setIsSavingKyc(true);
     const combinedPhone = `${kycForm.dial_code}-${kycForm.phone_number.trim()}`;
     const signatureUrl = kycForm.signature_data_url || candidate.signatureDataUrl || '';
@@ -580,6 +790,7 @@ export default function CandidatePortalPage() {
         phone: combinedPhone,
         passportNumber: kycForm.passport_number.trim().toUpperCase(),
         passportExpiry: kycForm.passport_expiry,
+        kycStatus: 'submitted',
         signatureDataUrl: signatureUrl,
         signatureTimestamp: signatureUrl ? new Date().toISOString() : candidate.signatureTimestamp,
         extendedKyc: {
@@ -601,14 +812,17 @@ export default function CandidatePortalPage() {
         },
         workExperienceSummary: kycForm.work_skills_summary.trim(),
       });
-
-      if (signatureUrl && signatureUrl !== candidate.signatureDataUrl) {
-        saveCandidateSignature(candidate.id, signatureUrl);
+      await refreshAuthUser();
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem(`dmrec_portal_kyc_draft_${candidate.id}`);
       }
-
-      showToast('KYC submitted! Status: Pending Admin Verification.', 'success');
+      isKycDraftDirtyRef.current = false;
+      lastServerFormJsonRef.current = JSON.stringify(kycForm);
+      showToast('KYC dossier saved & submitted! Status: Under Admin Verification.', 'success');
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to update KYC details.', 'error');
+      const msg = error instanceof Error ? error.message : 'Unable to update KYC details.';
+      setKycFormError(msg);
+      showToast(msg, 'error');
     } finally {
       setIsSavingKyc(false);
     }
@@ -658,8 +872,13 @@ export default function CandidatePortalPage() {
   const handleOpenSignedStorage = async (path?: string) => {
     if (!path) return;
     const opened = window.open('about:blank', '_blank');
-    const url = await getSignedDocumentUrl(path);
-    if (opened) opened.location.href = url;
+    try {
+      const url = await resolveStorageUrlOrThrow(path);
+      if (opened) opened.location.href = url;
+    } catch (err) {
+      opened?.close();
+      showToast(err instanceof Error ? err.message : 'Unable to open storage file.', 'error');
+    }
   };
 
   const handleSubmitDispatchedAction = async (doc: DocumentRecord) => {
@@ -699,18 +918,43 @@ export default function CandidatePortalPage() {
   const unreadMessagesCount =
     candidate.processMeta?.messages?.filter((m) => m.sender === 'coordinator' && !m.read).length || 0;
 
-  // Document Vault Statistics
+  // Document Vault & Priority KYC Completion Statistics
   const uploadedCoreDocsCount = coreDocumentSlots.filter((slot) =>
+    candidate.documents.some((d) => matchesSlot(d, slot) && Boolean(d.storagePath))
+  ).length;
+  const requiredCoreSlots = coreDocumentSlots.filter((slot) => slot.required);
+  const uploadedRequiredDocsCount = requiredCoreSlots.filter((slot) =>
     candidate.documents.some((d) => matchesSlot(d, slot) && Boolean(d.storagePath))
   ).length;
 
   const rejectedDocsCount = candidate.documents.filter((d) => d.status === 'rejected').length;
 
+  const isBasicDetailsComplete = Boolean(
+    candidate.name?.trim() &&
+      candidate.email?.trim() &&
+      candidate.phone?.trim() &&
+      candidate.dob?.trim() &&
+      candidate.nationality?.trim() &&
+      candidate.permanentAddress?.trim()
+  );
+
+  const hasPassportAndDocs = Boolean(
+    candidate.passportNumber?.trim() &&
+      candidate.passportExpiry?.trim() &&
+      uploadedRequiredDocsCount >= 1
+  );
+
   const hasKycProfileData = Boolean(
     candidate.passportNumber?.trim() ||
       candidate.extendedKyc?.citizenship_number?.trim() ||
-      candidate.kycStatus === 'submitted'
+      rawKycStatus === 'submitted'
   );
+
+  const isKycSubmittedOrVerified =
+    isKycVerified ||
+    (rawKycStatus === 'submitted' && isBasicDetailsComplete && Boolean(candidate.passportNumber?.trim()));
+
+  const isSecondarySchemeGated = !isKycSubmittedOrVerified;
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col transition-colors">
@@ -733,8 +977,8 @@ export default function CandidatePortalPage() {
                 <button
                   type="button"
                   onClick={() => avatarFileRef.current?.click()}
-                  disabled={isUploadingAvatar}
-                  title="Upload / Change Biometric Profile Photo"
+                  disabled={isUploadingAvatar || isKycVerified}
+                  title={isKycVerified ? 'Verified & Locked' : 'Upload / Change Biometric Profile Photo'}
                   className="absolute -bottom-1 -right-1 p-1.5 rounded-full bg-emerald-700 hover:bg-emerald-800 text-white shadow-md transition-transform hover:scale-110 disabled:opacity-50"
                 >
                   <Camera className="w-3.5 h-3.5" />
@@ -746,12 +990,12 @@ export default function CandidatePortalPage() {
                   <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-slate-100 tracking-tight">
                     {candidate.name}
                   </h1>
-                  {candidate.kycStatus === 'verified' ? (
+                  {isKycVerified ? (
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 flex items-center gap-1 border border-emerald-200 dark:border-emerald-800">
                       <CheckCircle2 className="w-3 h-3" />
                       <span>SIRI VERIFIED APPLICANT</span>
                     </span>
-                  ) : candidate.kycStatus === 'rejected' ? (
+                  ) : rawKycStatus === 'rejected' ? (
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 flex items-center gap-1 border border-red-200 dark:border-red-800">
                       <AlertCircle className="w-3 h-3" />
                       <span>KYC Correction Required</span>
@@ -848,6 +1092,125 @@ export default function CandidatePortalPage() {
           </div>
         </div>
 
+        {/* PRIORITY ONBOARDING & KYC PROGRESS CARD (#1 PRIORITY FLOW) */}
+        <section
+          aria-label="Priority Onboarding and KYC Progress"
+          className="relative overflow-hidden rounded-2xl border border-emerald-500/30 bg-[#0f172a] text-slate-100 shadow-lg"
+          style={{ backdropFilter: 'blur(10px)' }}
+        >
+          <div className="h-1 w-full bg-gradient-to-r from-[#10b981] via-emerald-400 to-teal-500" />
+          <div className="p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold uppercase tracking-wider text-[#10b981]">
+                  <Sparkles className="w-3 h-3" />
+                  <span>Priority #1 Onboarding Flow</span>
+                </div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white">
+                  {isKycVerified
+                    ? 'Basic Details & KYC Verification Complete'
+                    : rawKycStatus === 'rejected'
+                    ? 'Action Needed: Update Your Basic Details & KYC Dossier'
+                    : !isBasicDetailsComplete
+                    ? 'Step 1 Priority: Complete Your Basic Details & KYC Profile'
+                    : !hasPassportAndDocs
+                    ? 'Step 2 Priority: Complete Passport Info & Upload KYC Documents'
+                    : 'KYC Dossier Under Caseworker Review'}
+                </h2>
+                <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
+                  {isKycVerified
+                    ? 'Your identity details, passport, and KYC documents have been verified by the SIRI coordinator desk.'
+                    : rawKycStatus === 'rejected'
+                    ? candidate.kycNote || 'Your coordinator requested corrections. Review your dossier and save updated details below.'
+                    : 'Complete your Basic Details and KYC verification first to unlock Danish seasonal scheme processing, employer alignment, and VFS scheduling.'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kyc')}
+                  className="px-4 py-2.5 rounded-xl bg-[#10b981] hover:bg-emerald-500 text-slate-950 font-bold text-xs shadow-md shadow-emerald-950/50 transition-all flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>
+                    {isKycVerified
+                      ? 'View Verified KYC Dossier →'
+                      : !isBasicDetailsComplete || !candidate.passportNumber?.trim()
+                      ? 'Complete Basic Details & KYC →'
+                      : 'Edit Profile & View KYC →'}
+                  </span>
+                </button>
+                {!isKycVerified && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('documents')}
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs transition-colors flex items-center gap-1.5"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#10b981]" />
+                    <span>Upload Docs ({uploadedRequiredDocsCount}/{requiredCoreSlots.length})</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 3-Step Visual Progress Track */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              {[
+                {
+                  step: '1. Basic Details',
+                  done: isBasicDetailsComplete,
+                  statusText: isBasicDetailsComplete ? 'Saved & Complete' : 'Action Required',
+                  onClick: () => setActiveTab('kyc'),
+                },
+                {
+                  step: '2. Passport & KYC Documents',
+                  done: hasPassportAndDocs,
+                  statusText: hasPassportAndDocs
+                    ? `${uploadedRequiredDocsCount}/${requiredCoreSlots.length} Required Docs`
+                    : `${uploadedRequiredDocsCount}/${requiredCoreSlots.length} Docs Uploaded`,
+                  onClick: () => setActiveTab(candidate.passportNumber?.trim() ? 'documents' : 'kyc'),
+                },
+                {
+                  step: '3. Admin Verification',
+                  done: isKycVerified,
+                  statusText: isKycVerified
+                    ? 'Verified & Approved'
+                    : rawKycStatus === 'rejected'
+                    ? 'Correction Required'
+                    : isKycSubmittedOrVerified
+                    ? 'Under Review'
+                    : 'Awaiting Submission',
+                  onClick: () => setActiveTab('kyc'),
+                },
+              ].map((item) => (
+                <button
+                  key={item.step}
+                  type="button"
+                  onClick={item.onClick}
+                  className={`text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-2 ${
+                    item.done
+                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                      : 'bg-[#0b1120]/70 border-slate-700/80 hover:border-emerald-500/40 text-slate-200'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold truncate">{item.step}</div>
+                    <div className={`text-[11px] mt-0.5 ${item.done ? 'text-[#10b981] font-semibold' : 'text-slate-400'}`}>
+                      {item.statusText}
+                    </div>
+                  </div>
+                  {item.done ? (
+                    <CheckCircle2 className="w-4 h-4 text-[#10b981] shrink-0" />
+                  ) : (
+                    <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
         {/* HORIZONTAL NAVIGATION BAR */}
         <div className="bg-white dark:bg-slate-900 rounded-xl p-1.5 shadow-sm border border-slate-200 dark:border-slate-800 overflow-x-auto">
           <nav className="flex space-x-1 min-w-max" aria-label="Portal Navigation Tabs">
@@ -864,19 +1227,19 @@ export default function CandidatePortalPage() {
               },
               {
                 id: 'kyc',
-                label: '🪪 Edit KYC Profile',
+                label: '🪪 Basic Details & KYC',
                 badge:
-                  candidate.kycStatus === 'verified'
+                  isKycVerified
                     ? 'Verified'
-                    : candidate.kycStatus === 'rejected'
+                    : rawKycStatus === 'rejected'
                     ? 'Fix Needed'
                     : hasKycProfileData
-                    ? 'Pending Verification'
-                    : 'Complete KYC',
+                    ? 'Under Review'
+                    : 'Priority #1',
                 badgeColor:
-                  candidate.kycStatus === 'verified'
+                  isKycVerified
                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                    : candidate.kycStatus === 'rejected'
+                    : rawKycStatus === 'rejected'
                     ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
                     : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
               },
@@ -932,8 +1295,34 @@ export default function CandidatePortalPage() {
         {/* TAB 1: OVERVIEW & STAGE */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
+            {/* Gate Notice for Secondary Scheme Actions until Basic Details & KYC are Submitted */}
+            {isSecondarySchemeGated && (
+              <div className="p-4 sm:p-5 rounded-xl border-2 border-amber-400 dark:border-amber-600/80 bg-amber-50 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="p-2.5 rounded-xl bg-amber-500 text-white shrink-0">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-amber-950 dark:text-amber-200">
+                      Complete Basic Details &amp; KYC First to Unlock Scheme Actions
+                    </h3>
+                    <p className="text-xs text-amber-900/90 dark:text-amber-300/90 mt-1 leading-relaxed">
+                      Secondary scheme &amp; appointment actions (VFS calendar exports and Stage 4/5 processing) remain gated until your Basic Details and KYC profile are submitted. Your Profile &amp; KYC form is 100% unlocked.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kyc')}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm shrink-0 transition-colors"
+                >
+                  Go to Basic Details &amp; KYC →
+                </button>
+              </div>
+            )}
+
             {/* KYC Onboarding & Verification Status Banner */}
-            {candidate.kycStatus !== 'verified' && (
+            {!isKycVerified && (
               <div
                 className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                   candidate.kycStatus === 'rejected'
@@ -1137,11 +1526,13 @@ export default function CandidatePortalPage() {
                 <div className="grid grid-cols-2 gap-2 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <button
                     type="button"
+                    disabled={isSecondarySchemeGated}
+                    title={isSecondarySchemeGated ? 'Complete Basic Details & KYC first to unlock calendar scheduling' : undefined}
                     onClick={handleDownloadCalendar}
-                    className="flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 transition-colors"
+                    className="flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Calendar className="w-3.5 h-3.5" />
-                    <span>{t('addToCalendar')}</span>
+                    <span>{isSecondarySchemeGated ? 'Complete KYC First' : t('addToCalendar')}</span>
                   </button>
                   <a
                     href={candidate.vfsAppointment.googleMapsUrl}
@@ -1490,225 +1881,320 @@ export default function CandidatePortalPage() {
           </div>
         )}
 
-        {/* TAB 2: EDIT KYC PROFILE (DIRECTLY EMBEDDED, UNLOCKED) */}
+        {/* TAB 2: BASIC DETAILS & COMPLETE KYC */}
         {activeTab === 'kyc' && (
-          <div className="bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 shadow-sm border border-slate-200 dark:border-slate-800 space-y-6">
-            {/* Header Strip */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-              <div>
-                <div className="flex items-center gap-2 text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
-                  <ShieldCheck className="h-4 w-4" />
-                  <span>Statutory Nepal KYC &amp; Identity Ledger</span>
-                </div>
-                <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1">
-                  Candidate KYC Profile &amp; Biometrics
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Ensure all details match your Passport and Citizenship certificate exactly. Edits are directly updated in the cloud registry.
-                </p>
-              </div>
+          <div className="space-y-6">
+            {/* Saved Snapshot & Uploaded Documents Preview Section */}
+            <VerifiedKycDossierView
+              candidate={candidate}
+              onPreviewFallbackDoc={(doc) => setActiveDocForPreview(doc)}
+            />
 
-              {/* Status Badge */}
-              <div>
-                {candidate.kycStatus === 'verified' && (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-xs font-bold border border-emerald-300 dark:border-emerald-800">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    <span>Verified by Caseworker Desk</span>
-                  </div>
-                )}
-                {(candidate.kycStatus === 'submitted' || candidate.kycStatus === 'pending') && (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-xs font-bold border border-amber-300 dark:border-amber-800">
-                    <Clock className="w-4 h-4 text-amber-600" />
-                    <span>
-                      {hasKycProfileData
-                        ? 'KYC Submitted — Pending Admin Verification'
-                        : 'KYC Pending — Complete & Submit Below'}
-                    </span>
-                  </div>
-                )}
-                {candidate.kycStatus === 'rejected' && (
-                  <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 text-xs font-bold border border-red-300 dark:border-red-800">
-                    <AlertCircle className="w-4 h-4 text-red-600" />
-                    <span>Correction Required</span>
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Rejection Note Warning if applicable */}
-            {candidate.kycStatus === 'rejected' && candidate.kycNote && (
-              <div className="p-4 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-xs text-red-800 dark:text-red-200">
-                <div className="flex items-center gap-2 font-bold mb-1">
-                  <AlertCircle className="w-4 h-4 text-red-600" />
-                  <span>Caseworker Feedback:</span>
-                </div>
-                <p className="leading-relaxed">{candidate.kycNote}</p>
-              </div>
-            )}
-
-            {/* 1. DEDICATED INLINE PROFILE PHOTO UPLOADER CARD */}
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-4">
-                <div className="w-16 h-16 rounded-full overflow-hidden bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-extrabold text-2xl flex items-center justify-center border-2 border-emerald-500/50 shadow-sm shrink-0">
-                  {candidate.avatarUrl ? (
-                    <img src={candidate.avatarUrl} alt={`${candidate.name} biometric profile`} className="h-full w-full object-cover" />
-                  ) : (
-                    candidate.name.split(' ').map((n) => n[0]).join('')
-                  )}
-                </div>
+            <div className="bg-white dark:bg-slate-900 rounded-xl p-5 sm:p-6 shadow-sm border border-slate-200 dark:border-slate-800 space-y-6">
+              {/* Header Strip */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <span>Biometric Profile Photo</span>
-                    {candidate.avatarUrl && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                        Uploaded
-                      </span>
-                    )}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-1 max-w-md leading-relaxed">
-                    High-resolution passport-style photo. White background preferred. Supported formats: JPG, PNG, WebP up to 5MB. Files are automatically optimized.
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>Statutory Nepal KYC &amp; Identity Ledger</span>
+                  </div>
+                  <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1">
+                    {isKycVerified ? 'Verified Candidate Profile & KYC Dossier' : 'Edit Basic Details & Complete KYC'}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {isKycVerified
+                      ? 'Your identity profile and KYC dossier have been verified and locked by your coordinator.'
+                      : 'Ensure all details match your Passport and Citizenship certificate exactly. Edits are saved directly to Supabase.'}
                   </p>
                 </div>
-              </div>
 
-              <button
-                type="button"
-                onClick={() => avatarFileRef.current?.click()}
-                disabled={isUploadingAvatar}
-                className="w-full sm:w-auto px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all shrink-0 disabled:opacity-50"
-              >
-                <Camera className="w-4 h-4" />
-                <span>{isUploadingAvatar ? 'Optimizing & Uploading...' : '📷 Upload / Change Profile Photo'}</span>
-              </button>
-            </div>
-
-            {/* Full Editable Form */}
-            <form onSubmit={handleSaveKyc} className="space-y-6">
-              {/* Group 1: Personal & Primary Identity */}
-              <div>
-                <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider mb-3">
-                  1. Personal &amp; Contact Details
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Full Legal Name *
-                    <input
-                      type="text"
-                      required
-                      value={kycForm.full_name}
-                      onChange={(e) => setKycForm({ ...kycForm, full_name: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </label>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Email ID *
-                    <div className="relative mt-1">
-                      <input
-                        type="email"
-                        required
-                        value={kycForm.email}
-                        onChange={(e) => setKycForm({ ...kycForm, email: e.target.value })}
-                        className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                      />
-                      <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                {/* Status Badge */}
+                <div>
+                  {isKycVerified && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 text-xs font-bold border border-emerald-300 dark:border-emerald-800">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span>Verified &amp; Locked by Coordinator</span>
                     </div>
-                  </label>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Date of Birth *
-                    <input
-                      type="date"
-                      required
-                      value={kycForm.dob}
-                      onChange={(e) => setKycForm({ ...kycForm, dob: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </label>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Nationality *
-                    <input
-                      type="text"
-                      required
-                      value={kycForm.nationality}
-                      onChange={(e) => setKycForm({ ...kycForm, nationality: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </label>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Gender *
-                    <select
-                      value={kycForm.gender}
-                      onChange={(e) => setKycForm({ ...kycForm, gender: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="">Select Gender</option>
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </label>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Marital Status *
-                    <select
-                      value={kycForm.marital_status}
-                      onChange={(e) => setKycForm({ ...kycForm, marital_status: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="">Select Status</option>
-                      <option value="Single">Single</option>
-                      <option value="Married">Married</option>
-                      <option value="Divorced">Divorced</option>
-                      <option value="Widowed">Widowed</option>
-                    </select>
-                  </label>
-
-                  {/* Comprehensive Country Dial Code + Mobile Phone */}
-                  <div className="space-y-1 sm:col-span-2 lg:col-span-3">
-                    <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Mobile Phone &amp; Country Code *
-                    </span>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <select
-                        value={kycForm.dial_code}
-                        onChange={(e) => setKycForm({ ...kycForm, dial_code: e.target.value })}
-                        className="w-full sm:w-60 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 font-medium"
-                      >
-                        {COUNTRY_DIAL_CODES.map((c) => (
-                          <option key={`${c.country}-${c.code}`} value={c.code}>
-                            {c.flag} {c.country} ({c.code})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="relative flex-1">
-                        <input
-                          type="tel"
-                          required
-                          placeholder="e.g. 9801234567"
-                          value={kycForm.phone_number}
-                          onChange={(e) => setKycForm({ ...kycForm, phone_number: e.target.value })}
-                          className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100 font-mono"
-                        />
-                        <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                      </div>
+                  )}
+                  {!isKycVerified && rawKycStatus !== 'rejected' && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 text-xs font-bold border border-amber-300 dark:border-amber-800">
+                      <Clock className="w-4 h-4 text-amber-600" />
+                      <span>
+                        {hasKycProfileData
+                          ? 'Under Review — Editable Anytime'
+                          : 'Incomplete — Editable Anytime'}
+                      </span>
                     </div>
-                  </div>
-
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 sm:col-span-2 lg:col-span-3">
-                    Permanent Address in Nepal *
-                    <input
-                      type="text"
-                      required
-                      value={kycForm.address}
-                      onChange={(e) => setKycForm({ ...kycForm, address: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
-                    />
-                  </label>
+                  )}
+                  {rawKycStatus === 'rejected' && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 text-xs font-bold border border-red-300 dark:border-red-800">
+                      <AlertCircle className="w-4 h-4 text-red-600" />
+                      <span>Correction Required</span>
+                    </div>
+                  )}
                 </div>
               </div>
+
+              {/* Verified Lock Notice */}
+              {isKycVerified && (
+                <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Your KYC verification is approved. Profile fields and KYC uploads are locked; contact Caseworker Support if an official amendment is required.
+                  </span>
+                </div>
+              )}
+
+              {/* Rejection Note Warning if applicable */}
+              {rawKycStatus === 'rejected' && candidate.kycNote && (
+                <div className="p-4 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-xs text-red-800 dark:text-red-200">
+                  <div className="flex items-center gap-2 font-bold mb-1">
+                    <AlertCircle className="w-4 h-4 text-red-600" />
+                    <span>Caseworker Feedback:</span>
+                  </div>
+                  <p className="leading-relaxed">{candidate.kycNote}</p>
+                </div>
+              )}
+
+              {/* Inline Save / Upload Error Banner */}
+              {kycFormError && (
+                <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-xs text-red-900 dark:text-red-200 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">Action Could Not Be Completed</div>
+                    <p className="mt-0.5 leading-relaxed">{kycFormError}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* 1. DEDICATED INLINE PROFILE PHOTO UPLOADER CARD */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="w-16 h-16 rounded-full overflow-hidden bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-extrabold text-2xl flex items-center justify-center border-2 border-emerald-500/50 shadow-sm shrink-0">
+                    {candidate.avatarUrl ? (
+                      <img src={candidate.avatarUrl} alt={`${candidate.name} biometric profile`} className="h-full w-full object-cover" />
+                    ) : (
+                      candidate.name.split(' ').map((n) => n[0]).join('')
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                      <span>Biometric Profile Photo</span>
+                      {candidate.avatarUrl && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                          Uploaded
+                        </span>
+                      )}
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 max-w-md leading-relaxed">
+                      High-resolution passport-style photo. White background preferred. Supported formats: JPG, PNG, WebP up to 10MB.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => avatarFileRef.current?.click()}
+                  disabled={isUploadingAvatar || isKycVerified}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all shrink-0 disabled:opacity-50"
+                >
+                  {isUploadingAvatar ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                  <span>
+                    {isKycVerified
+                      ? 'Verified & Locked'
+                      : isUploadingAvatar
+                      ? 'Optimizing & Uploading...'
+                      : '📷 Upload / Change Profile Photo'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Full Editable Form */}
+              <form onSubmit={handleSaveKyc} noValidate className="space-y-6">
+                {/* Group 1: Personal & Primary Identity */}
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider">
+                      1. Basic Details &amp; Contact Information
+                    </h3>
+                    {!isKycVerified && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveBasicDetails()}
+                        disabled={isSavingBasicDetails || isSavingKyc}
+                        className="px-3.5 py-1.5 rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-300 dark:border-emerald-500/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                      >
+                        {isSavingBasicDetails ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isSavingBasicDetails ? 'Saving Basic Details...' : 'Save Basic Details'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Full Legal Name *
+                      <input
+                        type="text"
+                        required
+                        disabled={isKycVerified}
+                        value={kycForm.full_name}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, full_name: e.target.value });
+                          if (kycFieldErrors.full_name) setKycFieldErrors((p) => ({ ...p, full_name: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      />
+                      {kycFieldErrors.full_name && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.full_name}</span>}
+                    </label>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Email ID *
+                      <div className="relative mt-1">
+                        <input
+                          type="email"
+                          required
+                          disabled={isKycVerified}
+                          value={kycForm.email}
+                          onChange={(e) => {
+                            setKycForm({ ...kycForm, email: e.target.value });
+                            if (kycFieldErrors.email) setKycFieldErrors((p) => ({ ...p, email: '' }));
+                          }}
+                          className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                        />
+                        <Mail className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                      </div>
+                      {kycFieldErrors.email && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.email}</span>}
+                    </label>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Date of Birth *
+                      <input
+                        type="date"
+                        required
+                        disabled={isKycVerified}
+                        value={kycForm.dob}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, dob: e.target.value });
+                          if (kycFieldErrors.dob) setKycFieldErrors((p) => ({ ...p, dob: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      />
+                      {kycFieldErrors.dob && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.dob}</span>}
+                    </label>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Nationality *
+                      <input
+                        type="text"
+                        required
+                        disabled={isKycVerified}
+                        value={kycForm.nationality}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, nationality: e.target.value });
+                          if (kycFieldErrors.nationality) setKycFieldErrors((p) => ({ ...p, nationality: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      />
+                      {kycFieldErrors.nationality && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.nationality}</span>}
+                    </label>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Gender *
+                      <select
+                        disabled={isKycVerified}
+                        value={kycForm.gender}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, gender: e.target.value });
+                          if (kycFieldErrors.gender) setKycFieldErrors((p) => ({ ...p, gender: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        <option value="">Select Gender</option>
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
+                      </select>
+                      {kycFieldErrors.gender && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.gender}</span>}
+                    </label>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Marital Status *
+                      <select
+                        disabled={isKycVerified}
+                        value={kycForm.marital_status}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, marital_status: e.target.value });
+                          if (kycFieldErrors.marital_status) setKycFieldErrors((p) => ({ ...p, marital_status: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        <option value="">Select Status</option>
+                        <option value="Single">Single</option>
+                        <option value="Married">Married</option>
+                        <option value="Divorced">Divorced</option>
+                        <option value="Widowed">Widowed</option>
+                      </select>
+                      {kycFieldErrors.marital_status && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.marital_status}</span>}
+                    </label>
+
+                    {/* Comprehensive Country Dial Code + Mobile Phone */}
+                    <div className="space-y-1 sm:col-span-2 lg:col-span-3">
+                      <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Mobile Phone &amp; Country Code *
+                      </span>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <select
+                          disabled={isKycVerified}
+                          value={kycForm.dial_code}
+                          onChange={(e) => setKycForm({ ...kycForm, dial_code: e.target.value })}
+                          className="w-full sm:w-60 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2 text-xs text-slate-900 dark:text-slate-100 font-medium disabled:opacity-60"
+                        >
+                          {COUNTRY_DIAL_CODES.map((c) => (
+                            <option key={`${c.country}-${c.code}`} value={c.code}>
+                              {c.flag} {c.country} ({c.code})
+                            </option>
+                          ))}
+                        </select>
+                        <div className="relative flex-1">
+                          <input
+                            type="tel"
+                            required
+                            disabled={isKycVerified}
+                            placeholder="e.g. 9801234567"
+                            value={kycForm.phone_number}
+                            onChange={(e) => {
+                              setKycForm({ ...kycForm, phone_number: e.target.value });
+                              if (kycFieldErrors.phone_number) setKycFieldErrors((p) => ({ ...p, phone_number: '' }));
+                            }}
+                            className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 pl-8 pr-3 py-2 text-xs text-slate-900 dark:text-slate-100 font-mono disabled:opacity-60"
+                          />
+                          <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                        </div>
+                      </div>
+                      {kycFieldErrors.phone_number && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.phone_number}</span>}
+                    </div>
+
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 sm:col-span-2 lg:col-span-3">
+                      Permanent Address in Nepal *
+                      <input
+                        type="text"
+                        required
+                        disabled={isKycVerified}
+                        value={kycForm.address}
+                        onChange={(e) => {
+                          setKycForm({ ...kycForm, address: e.target.value });
+                          if (kycFieldErrors.address) setKycFieldErrors((p) => ({ ...p, address: '' }));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      />
+                      {kycFieldErrors.address && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.address}</span>}
+                    </label>
+                  </div>
+                </div>
 
               {/* Group 2: Passport & Statutory ID */}
               <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1721,38 +2207,50 @@ export default function CandidatePortalPage() {
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.passport_number}
-                      onChange={(e) => setKycForm({ ...kycForm, passport_number: e.target.value.toUpperCase() })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono uppercase text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, passport_number: e.target.value.toUpperCase() });
+                        if (kycFieldErrors.passport_number) setKycFieldErrors((p) => ({ ...p, passport_number: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs font-mono uppercase text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.passport_number && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.passport_number}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Passport Expiry Date *
                     <input
                       type="date"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.passport_expiry}
-                      onChange={(e) => setKycForm({ ...kycForm, passport_expiry: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, passport_expiry: e.target.value });
+                        if (kycFieldErrors.passport_expiry) setKycFieldErrors((p) => ({ ...p, passport_expiry: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.passport_expiry && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.passport_expiry}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Passport Issue Date
                     <input
                       type="date"
+                      disabled={isKycVerified}
                       value={kycForm.passport_issue_date}
                       onChange={(e) => setKycForm({ ...kycForm, passport_issue_date: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Passport Issue Place
                     <input
                       type="text"
+                      disabled={isKycVerified}
                       placeholder="e.g. Kathmandu"
                       value={kycForm.passport_issue_place}
                       onChange={(e) => setKycForm({ ...kycForm, passport_issue_place: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1760,18 +2258,24 @@ export default function CandidatePortalPage() {
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.citizenship_number}
-                      onChange={(e) => setKycForm({ ...kycForm, citizenship_number: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, citizenship_number: e.target.value });
+                        if (kycFieldErrors.citizenship_number) setKycFieldErrors((p) => ({ ...p, citizenship_number: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.citizenship_number && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.citizenship_number}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     National ID / NIN (if issued)
                     <input
                       type="text"
+                      disabled={isKycVerified}
                       value={kycForm.national_id_nin}
                       onChange={(e) => setKycForm({ ...kycForm, national_id_nin: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
                   </label>
                 </div>
@@ -1788,51 +2292,76 @@ export default function CandidatePortalPage() {
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.father_name}
-                      onChange={(e) => setKycForm({ ...kycForm, father_name: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, father_name: e.target.value });
+                        if (kycFieldErrors.father_name) setKycFieldErrors((p) => ({ ...p, father_name: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.father_name && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.father_name}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Mother&apos;s Full Name *
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.mother_name}
-                      onChange={(e) => setKycForm({ ...kycForm, mother_name: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, mother_name: e.target.value });
+                        if (kycFieldErrors.mother_name) setKycFieldErrors((p) => ({ ...p, mother_name: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.mother_name && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.mother_name}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Emergency Contact Name *
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.emergency_contact_name}
-                      onChange={(e) => setKycForm({ ...kycForm, emergency_contact_name: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, emergency_contact_name: e.target.value });
+                        if (kycFieldErrors.emergency_contact_name) setKycFieldErrors((p) => ({ ...p, emergency_contact_name: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.emergency_contact_name && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.emergency_contact_name}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Emergency Contact Relationship *
                     <input
                       type="text"
                       required
+                      disabled={isKycVerified}
                       placeholder="e.g. Brother, Spouse"
                       value={kycForm.emergency_contact_relation}
-                      onChange={(e) => setKycForm({ ...kycForm, emergency_contact_relation: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, emergency_contact_relation: e.target.value });
+                        if (kycFieldErrors.emergency_contact_relation) setKycFieldErrors((p) => ({ ...p, emergency_contact_relation: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.emergency_contact_relation && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.emergency_contact_relation}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Emergency Contact Phone *
                     <input
                       type="tel"
                       required
+                      disabled={isKycVerified}
                       value={kycForm.emergency_contact_phone}
-                      onChange={(e) => setKycForm({ ...kycForm, emergency_contact_phone: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, emergency_contact_phone: e.target.value });
+                        if (kycFieldErrors.emergency_contact_phone) setKycFieldErrors((p) => ({ ...p, emergency_contact_phone: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.emergency_contact_phone && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.emergency_contact_phone}</span>}
                   </label>
                 </div>
               </div>
@@ -1846,9 +2375,13 @@ export default function CandidatePortalPage() {
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Highest Education Level *
                     <select
+                      disabled={isKycVerified}
                       value={kycForm.education_level}
-                      onChange={(e) => setKycForm({ ...kycForm, education_level: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, education_level: e.target.value });
+                        if (kycFieldErrors.education_level) setKycFieldErrors((p) => ({ ...p, education_level: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     >
                       <option value="">Select Education</option>
                       <option value="Primary">Primary</option>
@@ -1858,41 +2391,57 @@ export default function CandidatePortalPage() {
                       <option value="Bachelor's">Bachelor&apos;s</option>
                       <option value="Master's or above">Master&apos;s or above</option>
                     </select>
+                    {kycFieldErrors.education_level && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.education_level}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Relevant Work Experience (Years) *
                     <input
                       type="number"
                       required
+                      disabled={isKycVerified}
                       min={0}
                       max={40}
                       value={kycForm.work_experience_years}
-                      onChange={(e) => setKycForm({ ...kycForm, work_experience_years: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, work_experience_years: e.target.value });
+                        if (kycFieldErrors.work_experience_years) setKycFieldErrors((p) => ({ ...p, work_experience_years: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.work_experience_years && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.work_experience_years}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Previous Schengen Travel *
                     <select
+                      disabled={isKycVerified}
                       value={kycForm.previous_schengen_visa}
-                      onChange={(e) => setKycForm({ ...kycForm, previous_schengen_visa: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, previous_schengen_visa: e.target.value });
+                        if (kycFieldErrors.previous_schengen_visa) setKycFieldErrors((p) => ({ ...p, previous_schengen_visa: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     >
                       <option value="">Select Option</option>
                       <option value="No">No previous Schengen visa</option>
                       <option value="Yes - approved">Yes - previously approved</option>
                       <option value="Yes - refused">Yes - previously refused</option>
                     </select>
+                    {kycFieldErrors.previous_schengen_visa && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.previous_schengen_visa}</span>}
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 sm:col-span-2 lg:col-span-3">
                     Work Experience &amp; Skills Summary *
                     <textarea
                       required
+                      disabled={isKycVerified}
                       rows={3}
                       value={kycForm.work_skills_summary}
-                      onChange={(e) => setKycForm({ ...kycForm, work_skills_summary: e.target.value })}
-                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
+                      onChange={(e) => {
+                        setKycForm({ ...kycForm, work_skills_summary: e.target.value });
+                        if (kycFieldErrors.work_skills_summary) setKycFieldErrors((p) => ({ ...p, work_skills_summary: '' }));
+                      }}
+                      className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
+                    {kycFieldErrors.work_skills_summary && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.work_skills_summary}</span>}
                   </label>
                 </div>
               </div>
@@ -1945,28 +2494,30 @@ export default function CandidatePortalPage() {
                         ref={signatureCanvasRef}
                         width={600}
                         height={180}
-                        onMouseDown={startDrawing}
-                        onMouseMove={draw}
-                        onMouseUp={stopDrawing}
-                        onMouseLeave={stopDrawing}
-                        onTouchStart={startTouchDrawing}
-                        onTouchMove={drawTouch}
-                        onTouchEnd={stopDrawing}
-                        className="w-full h-36 bg-white cursor-crosshair touch-none rounded-lg"
+                        onMouseDown={isKycVerified ? undefined : startDrawing}
+                        onMouseMove={isKycVerified ? undefined : draw}
+                        onMouseUp={isKycVerified ? undefined : stopDrawing}
+                        onMouseLeave={isKycVerified ? undefined : stopDrawing}
+                        onTouchStart={isKycVerified ? undefined : startTouchDrawing}
+                        onTouchMove={isKycVerified ? undefined : drawTouch}
+                        onTouchEnd={isKycVerified ? undefined : stopDrawing}
+                        className={`w-full h-36 bg-white touch-none rounded-lg ${isKycVerified ? 'opacity-60 cursor-not-allowed' : 'cursor-crosshair'}`}
                       />
                     </div>
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[11px] text-slate-400">
-                        Sign inside the box using your mouse, trackpad, or touch screen.
+                        {isKycVerified ? 'Verified signature locked by coordinator.' : 'Sign inside the box using your mouse, trackpad, or touch screen.'}
                       </span>
-                      <button
-                        type="button"
-                        onClick={clearSignatureCanvas}
-                        className="px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold flex items-center gap-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Clear</span>
-                      </button>
+                      {!isKycVerified && (
+                        <button
+                          type="button"
+                          onClick={clearSignatureCanvas}
+                          className="px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Clear</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1987,15 +2538,17 @@ export default function CandidatePortalPage() {
                       ref={signatureUploadRef}
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
+                      disabled={isKycVerified}
                       className="hidden"
                       onChange={handleSignatureFileUpload}
                     />
                     <button
                       type="button"
+                      disabled={isKycVerified}
                       onClick={() => signatureUploadRef.current?.click()}
-                      className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition-all"
+                      className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm transition-all disabled:opacity-50"
                     >
-                      Select Signature Image
+                      {isKycVerified ? 'Verified & Locked' : 'Select Signature Image'}
                     </button>
                   </div>
                 )}
@@ -2021,32 +2574,133 @@ export default function CandidatePortalPage() {
                         </p>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={clearSignatureCanvas}
-                      className="text-xs text-red-600 hover:text-red-700 dark:text-red-400 font-semibold self-end sm:self-auto"
-                    >
-                      Remove / Retake
-                    </button>
+                    {!isKycVerified && (
+                      <button
+                        type="button"
+                        onClick={clearSignatureCanvas}
+                        className="text-xs text-red-600 hover:text-red-700 dark:text-red-400 font-semibold self-end sm:self-auto"
+                      >
+                        Remove / Retake
+                      </button>
+                    )}
                   </div>
                 )}
+              </div>
+
+              {/* Group 6: Inline Core KYC & Supporting Documents Upload */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-bold uppercase text-slate-500 tracking-wider flex items-center gap-1.5">
+                      <FolderOpen className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>6. Required KYC &amp; Identity Document Uploads</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Upload your Passport scan, Citizenship certificate, CV, and supporting documents directly (PDF, JPG, PNG, WebP up to 15MB).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('documents')}
+                    className="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline shrink-0"
+                  >
+                    Open Full Documents Vault &rarr;
+                  </button>
+                </div>
+
+                {slotUploadError && (
+                  <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{slotUploadError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {coreDocumentSlots.map((slot) => {
+                    const doc = candidate.documents.find((d) => matchesSlot(d, slot));
+                    const hasBinary = Boolean(doc?.storagePath);
+                    const isRejected = doc?.status === 'rejected';
+                    const isUploading = uploadingSlotId === slot.id;
+
+                    return (
+                      <div
+                        key={`kyc-inline-${slot.id}`}
+                        className={`p-3.5 rounded-xl border bg-slate-50/70 dark:bg-slate-800/30 flex items-center justify-between gap-3 ${
+                          isRejected
+                            ? 'border-red-300 dark:border-red-800'
+                            : hasBinary
+                            ? 'border-emerald-300 dark:border-emerald-800/70'
+                            : 'border-slate-200 dark:border-slate-700'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {slot.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {hasBinary ? doc?.filename || 'Uploaded' : slot.required ? 'Required for KYC' : 'Optional'}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasBinary && doc && (
+                            <button
+                              type="button"
+                              onClick={() => void previewDocument(doc)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isUploading || isKycVerified}
+                            onClick={() => triggerSlotUpload(slot.id)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                          >
+                            {isUploading ? (
+                              <RefreshCw className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Upload className="w-3 h-3" />
+                            )}
+                            <span>{isUploading ? 'Uploading...' : hasBinary ? 'Replace' : 'Upload'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Prominent Save Button */}
               <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
                 <p className="text-xs text-slate-500">
-                  Click save to submit your updated identity profile directly to your caseworker for statutory verification.
+                  {isKycVerified
+                    ? 'Verified KYC dossiers cannot be edited directly.'
+                    : 'Click save to submit your complete Basic Details & KYC dossier for caseworker verification.'}
                 </p>
                 <button
                   type="submit"
-                  disabled={isSavingKyc}
+                  disabled={isSavingKyc || isKycVerified}
                   className="px-6 py-3 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 shrink-0 disabled:opacity-50"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>{isSavingKyc ? 'Saving Information...' : '💾 Save & Update KYC Information'}</span>
+                  {isSavingKyc ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="w-4 h-4" />
+                  )}
+                  <span>
+                    {isKycVerified
+                      ? 'Verified & Locked'
+                      : isSavingKyc
+                      ? 'Saving Information...'
+                      : '💾 Save & Submit Complete KYC Dossier'}
+                  </span>
                 </button>
               </div>
-            </form>
+              </form>
+            </div>
           </div>
         )}
 
@@ -2081,6 +2735,13 @@ export default function CandidatePortalPage() {
             </div>
 
             {/* 6 Core Document Slots */}
+            {slotUploadError && (
+              <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-xs text-red-900 dark:text-red-200 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{slotUploadError}</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 gap-4">
               {coreDocumentSlots.map((slot) => {
                 const doc = candidate.documents.find((d) => matchesSlot(d, slot));
@@ -2088,6 +2749,11 @@ export default function CandidatePortalPage() {
                 const isRejected = doc?.status === 'rejected';
                 const isVerified = doc?.status === 'verified' && hasBinary;
                 const isUploading = uploadingSlotId === slot.id;
+                const isImg = Boolean(
+                  doc?.fileUrl &&
+                    (/\.(jpe?g|png|webp|gif)(\?|$)/i.test(`${doc.filename} ${doc.storagePath || ''}`) ||
+                      doc.fileType?.startsWith('image/'))
+                );
 
                 return (
                   <div
@@ -2099,88 +2765,115 @@ export default function CandidatePortalPage() {
                     }`}
                   >
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                      <div className="space-y-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                            {slot.name}
-                          </span>
-                          {slot.required ? (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                              Required
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
-                              Optional / Stage-dependent
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Status Pills */}
-                        <div className="flex items-center gap-2 pt-0.5">
-                          {isVerified ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Verified by Caseworker Desk</span>
-                            </span>
-                          ) : isRejected ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
-                              <AlertCircle className="w-3.5 h-3.5" />
-                              <span>Correction Required</span>
-                            </span>
-                          ) : hasBinary ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
-                              <Clock className="w-3.5 h-3.5" />
-                              <span>Uploaded &middot; Pending Caseworker Audit</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
-                              <HelpCircle className="w-3.5 h-3.5" />
-                              <span>No File Uploaded Yet</span>
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Filename information */}
-                        {hasBinary && (
-                          <div className="text-[11px] text-slate-400 font-mono truncate">
-                            File: {doc?.filename || doc?.name || 'Document scan'}
+                      <div className="flex items-start gap-3.5 min-w-0">
+                        {hasBinary && doc && (
+                          <div className="w-14 h-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 overflow-hidden flex items-center justify-center shrink-0">
+                            {isImg && doc.fileUrl ? (
+                              <img src={doc.fileUrl} alt={slot.name} className="w-full h-full object-cover" />
+                            ) : (
+                              <FileText className="w-6 h-6 text-emerald-600" />
+                            )}
                           </div>
                         )}
-
-                        {/* Rejection Note Callout */}
-                        {isRejected && doc?.rejectionReason && (
-                          <div className="mt-2 p-2.5 rounded-lg bg-red-100/70 dark:bg-red-950/60 text-xs text-red-900 dark:text-red-200 border border-red-200 dark:border-red-800">
-                            <strong>Caseworker Note:</strong> {doc.rejectionReason}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                              {slot.name}
+                            </span>
+                            {slot.required ? (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                Required
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                Optional / Stage-dependent
+                              </span>
+                            )}
                           </div>
-                        )}
+
+                          {/* Status Pills */}
+                          <div className="flex items-center gap-2 pt-0.5">
+                            {isVerified ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Verified by Caseworker Desk</span>
+                              </span>
+                            ) : isRejected ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                <span>Correction Required</span>
+                              </span>
+                            ) : hasBinary ? (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>Uploaded &middot; Pending Caseworker Audit</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                                <HelpCircle className="w-3.5 h-3.5" />
+                                <span>No File Uploaded Yet</span>
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Filename information */}
+                          {hasBinary && (
+                            <div className="text-[11px] text-slate-400 font-mono truncate">
+                              File: {doc?.filename || doc?.name || 'Document scan'}
+                            </div>
+                          )}
+
+                          {/* Rejection Note Callout */}
+                          {isRejected && doc?.rejectionReason && (
+                            <div className="mt-2 p-2.5 rounded-lg bg-red-100/70 dark:bg-red-950/60 text-xs text-red-900 dark:text-red-200 border border-red-200 dark:border-red-800">
+                              <strong>Caseworker Note:</strong> {doc.rejectionReason}
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       {/* Action Buttons */}
                       <div className="flex items-center gap-2 flex-wrap shrink-0">
                         {hasBinary && doc && (
-                          <button
-                            type="button"
-                            onClick={() => void previewDocument(doc)}
-                            className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-colors"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Preview</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void previewDocument(doc)}
+                              className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-colors"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View Document</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void downloadStorageDocument(doc)}
+                              className="px-3 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center gap-1.5 transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download</span>
+                            </button>
+                          </>
                         )}
 
                         <button
                           type="button"
                           onClick={() => triggerSlotUpload(slot.id)}
-                          disabled={isUploading}
+                          disabled={isUploading || isKycVerified}
                           className={`px-3.5 py-2 text-xs font-bold rounded-lg text-white shadow-sm flex items-center gap-1.5 transition-colors ${
                             isRejected
                               ? 'bg-red-600 hover:bg-red-700'
                               : 'bg-emerald-700 hover:bg-emerald-800'
                           } disabled:opacity-50`}
                         >
-                          <Upload className="w-3.5 h-3.5" />
+                          {isUploading ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="w-3.5 h-3.5" />
+                          )}
                           <span>
-                            {isUploading
+                            {isKycVerified
+                              ? 'Verified & Locked'
+                              : isUploading
                               ? 'Uploading...'
                               : isRejected
                               ? '🔄 Re-upload Corrected File'
@@ -2250,14 +2943,35 @@ export default function CandidatePortalPage() {
             )}
 
             {/* General Dropzone Upload */}
-            <DocumentUploadCard />
+            <DocumentUploadCard isLocked={isKycVerified} />
           </div>
         )}
 
         {/* TAB 4: ZOOM & APPOINTMENTS (STAGE 4 & 5) */}
         {activeTab === 'appointments' && (
           <div className="space-y-5">
-            <CandidateProcessPanel candidate={candidate} />
+            {isSecondarySchemeGated ? (
+              <div className="p-6 rounded-xl border-2 border-amber-400 dark:border-amber-600/80 bg-amber-50 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-extrabold text-amber-950 dark:text-amber-200 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    <span>Complete Basic Details &amp; KYC Before Scheduling Appointments</span>
+                  </h3>
+                  <p className="text-xs text-amber-900/90 dark:text-amber-300/90 leading-relaxed">
+                    Zoom identity verification and VFS biometrics appointment features unlock automatically once your Basic Details &amp; KYC dossier are submitted.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('kyc')}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm shrink-0"
+                >
+                  Complete Basic Details &amp; KYC →
+                </button>
+              </div>
+            ) : (
+              <CandidateProcessPanel candidate={candidate} />
+            )}
           </div>
         )}
 
@@ -2430,7 +3144,7 @@ export default function CandidatePortalPage() {
       <input
         ref={slotFileInputRef}
         type="file"
-        accept="application/pdf,image/jpeg,image/png"
+        accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
         className="hidden"
         onChange={handleSlotFileChange}
       />

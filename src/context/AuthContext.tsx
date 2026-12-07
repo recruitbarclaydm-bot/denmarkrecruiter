@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, CandidateRecord, StageNumber, DocumentStatus, DocumentRecord, Role, AccountStatus } from '@/types';
 import { usePortalStore } from './PortalStoreContext';
@@ -36,23 +36,87 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [user, setUser] = useState<User | null>(null);
   const [isAuthInitialized, setIsAuthInitialized] = useState(false);
+  const currentUserIdRef = useRef<string | null>(null);
 
-  const loadProfile = async (authUserId: string): Promise<User | null> => {
+  const ensureCandidateProfileRow = async (authUserId: string) => {
+    const { data: authData } = await supabase.auth.getUser();
+    const authUser = authData?.user;
+    if (!authUser || authUser.id !== authUserId) return null;
+
+    const meta = authUser.user_metadata || {};
+    const derivedName = [meta.first_name, meta.last_name].filter(Boolean).join(' ').trim()
+      || meta.full_name
+      || authUser.email?.split('@')[0]
+      || 'Candidate';
+
+    const { data: created, error: upsertError } = await supabase
+      .from('candidates')
+      .upsert(
+        {
+          id: authUser.id,
+          email: (authUser.email || '').trim().toLowerCase(),
+          full_name: derivedName,
+          role: 'candidate',
+          account_status: 'approved',
+          kyc_status: 'pending',
+          kyc_note: JSON.stringify({ schema: 'siri_kyc_v1', rejectionNote: '', extended: {}, process: {} }),
+          current_stage: 1,
+          phone: typeof meta.phone === 'string' ? meta.phone : '',
+          nationality: 'Nepalese',
+          scheme: 'seasonal_agriculture',
+          case_order_id: `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`,
+          sponsor_code: '#944135',
+          employer_name: 'Denmark Seasonal Agricultural Scheme',
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .maybeSingle();
+
+    if (upsertError || !created) return null;
+    return created;
+  };
+
+  const loadProfile = async (authUserId: string, preserveOnTransientError = false): Promise<User | null> => {
     const { data, error } = await supabase.from('candidates').select('*').eq('id', authUserId).maybeSingle();
-    if (error || !data) {
+    let profileRow = data;
+    if (!error && !profileRow) {
+      const isAdminPath = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin');
+      if (!isAdminPath) {
+        profileRow = await ensureCandidateProfileRow(authUserId);
+      }
+    }
+    if (error || !profileRow) {
+      if (preserveOnTransientError && error && currentUserIdRef.current === authUserId) {
+        setIsAuthInitialized(true);
+        return null;
+      }
+      currentUserIdRef.current = null;
       setUser(null);
       setIsAuthInitialized(true);
       return null;
     }
     const nextUser: User = {
-      id: data.id,
-      email: data.email,
-      name: data.full_name,
-      role: data.role,
-      candidateId: data.role === 'candidate' ? data.id : undefined,
-      department: data.role === 'admin' ? 'SIRI Caseworker Division' : undefined,
+      id: profileRow.id,
+      email: profileRow.email,
+      name: profileRow.full_name,
+      role: profileRow.role,
+      candidateId: profileRow.role === 'candidate' ? profileRow.id : undefined,
+      department: profileRow.role === 'admin' ? 'SIRI Caseworker Division' : undefined,
     };
-    setUser(nextUser);
+    currentUserIdRef.current = nextUser.id;
+    setUser((prev) => {
+      if (
+        prev &&
+        prev.id === nextUser.id &&
+        prev.email === nextUser.email &&
+        prev.name === nextUser.name &&
+        prev.role === nextUser.role
+      ) {
+        return prev;
+      }
+      return nextUser;
+    });
     setIsAuthInitialized(true);
     if (nextUser.candidateId) portalStore.selectCandidate(nextUser.candidateId);
     return nextUser;
@@ -61,8 +125,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshAuthUser = async (): Promise<User | null> => {
     const { data } = await supabase.auth.getSession();
     if (data.session?.user?.id) {
-      return await loadProfile(data.session.user.id);
+      return await loadProfile(data.session.user.id, true);
     }
+    currentUserIdRef.current = null;
     setUser(null);
     setIsAuthInitialized(true);
     return null;
@@ -70,19 +135,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
-      if (data.session?.user.id) void loadProfile(data.session.user.id);
-      else {
+      if (data.session?.user.id) {
+        void loadProfile(data.session.user.id);
+      } else {
+        currentUserIdRef.current = null;
         setUser(null);
         setIsAuthInitialized(true);
       }
     });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       queueMicrotask(() => {
-        if (session?.user.id) void loadProfile(session.user.id);
-        else {
+        if (event === 'SIGNED_OUT' || !session?.user?.id) {
+          currentUserIdRef.current = null;
           setUser(null);
           setIsAuthInitialized(true);
+          return;
         }
+        // Ignore background token refreshes or duplicate SIGNED_IN focus events for the same user
+        if (
+          event === 'TOKEN_REFRESHED' ||
+          event === 'USER_UPDATED' ||
+          session.user.id === currentUserIdRef.current
+        ) {
+          setIsAuthInitialized(true);
+          return;
+        }
+        void loadProfile(session.user.id, true);
       });
     });
     return () => subscription.unsubscribe();
@@ -99,11 +177,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, errorReason: 'Invalid credentials. Please verify your email and password.' };
     }
 
-    const { data: profile, error: profileError } = await supabase
+    const { data: initialProfile, error: profileError } = await supabase
       .from('candidates')
       .select('*')
       .eq('id', authData.user.id)
       .maybeSingle();
+    const profile = !profileError && !initialProfile && roleRestriction !== 'admin'
+      ? await ensureCandidateProfileRow(authData.user.id)
+      : initialProfile;
     if (profileError || !profile || (profile.role !== 'candidate' && profile.role !== 'admin')) {
       await supabase.auth.signOut();
       return { success: false, errorReason: 'Unable to verify this account profile.' };
@@ -125,7 +206,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       candidateId: profile.role === 'candidate' ? profile.id : undefined,
       department: profile.role === 'admin' ? 'SIRI Caseworker Division' : undefined,
     };
+    currentUserIdRef.current = signedInUser.id;
     setUser(signedInUser);
+    setIsAuthInitialized(true);
     if (signedInUser.candidateId) portalStore.selectCandidate(signedInUser.candidateId);
     await portalStore.refreshStore();
     return { success: true, role: profile.role, accountStatus: profile.account_status };
@@ -135,9 +218,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (typeof window !== 'undefined') {
       if (user?.id) {
         sessionStorage.removeItem(`dmrec_kyc_popup_seen_${user.id}`);
+        sessionStorage.removeItem(`dmrec_portal_kyc_draft_${user.id}`);
+        sessionStorage.removeItem(`dmrec_portal_active_tab_${user.id}`);
       }
       sessionStorage.removeItem('dmrec_welcome_mode');
+      sessionStorage.removeItem('dmrec_admin_dispatch_open_candidate');
     }
+    currentUserIdRef.current = null;
     setUser(null);
     void supabase.auth.signOut();
     router.push('/');
