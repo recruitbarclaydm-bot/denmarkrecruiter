@@ -1062,7 +1062,7 @@ export default function CandidatePortalPage() {
                       <Clock className="w-3 h-3" />
                       <span>
                         {hasKycProfileData
-                          ? 'KYC Submitted — Pending Admin Verification'
+                          ? 'KYC Submitted — Pending Coordinator Verification'
                           : 'KYC Incomplete — Action Required'}
                       </span>
                     </span>
@@ -1075,7 +1075,7 @@ export default function CandidatePortalPage() {
                   <span className="font-semibold text-slate-700 dark:text-slate-300">{candidate.jobTitle}</span>
                   <span>&middot;</span>
                   <span>{candidate.employer.name}</span>
-                  <span className="text-[11px] text-slate-400 font-mono">(Sponsor #{candidate.employer.sponsorCode})</span>
+                  <span className="text-[11px] text-slate-400 font-mono">(Sponsor #{candidate.employer.sponsorCode.replace(/^#+/, '')})</span>
                 </div>
               </div>
             </div>

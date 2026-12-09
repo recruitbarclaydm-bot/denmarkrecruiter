@@ -147,7 +147,7 @@ export const PrivateDossierSummary: React.FC<{ candidate: CandidateRecord }> = (
             {candidate.employer.name}
           </p>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            Sponsor Code: #{candidate.employer.sponsorCode}
+            Sponsor Code: #{candidate.employer.sponsorCode.replace(/^#+/, '')}
           </p>
         </div>
 

@@ -765,7 +765,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
                 The <strong>€45 subscription fee</strong> is required to complete final portal KYC and cryptographic file synchronization prior to your scheduled 10:00 AM facial session.
               </p>
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs">
-                <strong>Important:</strong> Your VFS fee of <strong>€900.00</strong> is fully sponsored by Sponsor #{candidate.employer.sponsorCode} and will be released directly following facial completion.
+                <strong>Important:</strong> Your VFS fee of <strong>€900.00</strong> is fully sponsored by Sponsor #{candidate.employer.sponsorCode.replace(/^#+/, '')} and will be released directly following facial completion.
               </div>
               <p>
                 To settle this fee, please follow the payment instructions provided via SMS or contact your assigned case coordinator directly at:

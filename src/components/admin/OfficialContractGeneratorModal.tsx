@@ -85,7 +85,7 @@ Case Reference: ${caseOrderId}
 - Contract Term: Seasonal Agricultural Cycle (24 Months renewable).
 - Standard Working Hours: 37 hours per week with overtime regulated under Danish 3F collective rates.
 - Collective Agreement Monthly Wage: DKK 35,705.00 / month (equivalent hourly: DKK 135.50 - 222.00).
-- Statutory VFS & Relocation Coordination: Managed directly through Danish employer sponsorship (#${sponsorCode}).
+- Statutory VFS & Relocation Coordination: Managed directly through Danish employer sponsorship (#${sponsorCode.replace(/^#+/, '')}).
 
 3. STATUTORY COMPLIANCE & HOUSING
 The employer guarantees verified employer-provided accommodation meeting Danish municipal health, sanitation, and safety standards at Havnegade 42, 5000 Odense C, Denmark.
@@ -161,7 +161,7 @@ Sponsor ID: ${sponsorCode}
 CLEARANCE SUMMARY:
 - Recruitment Dossier Verification: Cleared for Stage 4 & Stage 5 Processing
 - Sponsoring Employer Placement: Confirmed (${employerName})
-- VFS Consular Biometrics Coordination: Active under Sponsor #${sponsorCode}
+- VFS Consular Biometrics Coordination: Active under Sponsor #${sponsorCode.replace(/^#+/, '')}
 
 COORDINATION AUDIT NOTE:
 The candidate dossier has been verified by the recruitment coordination desk and cleared for Stage 4 Live Zoom Facial Verification and Stage 5 Embassy Biometrics submission.
@@ -447,7 +447,7 @@ Date of Certification: ${today}`,
             {
               id: 'relocation_onboarding_clearance' as TemplateType,
               title: '4. Onboarding Clearance',
-              desc: `Sponsor #${sponsorCode} Cleared`,
+              desc: `Sponsor #${sponsorCode.replace(/^#+/, '')} Cleared`,
               icon: Sparkles,
             },
           ].map((item) => {
