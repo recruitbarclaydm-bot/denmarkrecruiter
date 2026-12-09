@@ -62,7 +62,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           kyc_note: JSON.stringify({ schema: 'siri_kyc_v1', rejectionNote: '', extended: {}, process: {} }),
           current_stage: 1,
           phone: typeof meta.phone === 'string' ? meta.phone : '',
-          nationality: 'Nepalese',
+          nationality: typeof meta.nationality === 'string' ? meta.nationality : '',
           scheme: 'seasonal_agriculture',
           case_order_id: `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`,
           sponsor_code: '#944135',

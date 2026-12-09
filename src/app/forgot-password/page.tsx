@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { Header } from '@/components/shared/Header';
 import { supabase } from '@/lib/supabase';
+import { validateEmailWithTypoCheck, formatAuthErrorMessage } from '@/utils/globalValidation';
 import {
   Mail,
   Lock,
@@ -19,6 +20,7 @@ import {
   Eye,
   EyeOff,
   AlertCircle,
+  AlertTriangle,
 } from 'lucide-react';
 
 export default function ForgotPasswordPage() {
@@ -34,6 +36,10 @@ export default function ForgotPasswordPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  // Field-level errors & typo warning
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
 
   // Request / Resend / Submit states
   const [isSendingOtp, setIsSendingOtp] = useState(false);
@@ -62,23 +68,26 @@ export default function ForgotPasswordPage() {
     setErrorMessage('');
     setSuccessMessage('');
 
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes('@')) {
-      const msg = 'Please enter a valid email address.';
+    const emailCheck = validateEmailWithTypoCheck(email);
+    setEmailTypoSuggestion(emailCheck.typoSuggestion || null);
+
+    if (!emailCheck.valid) {
+      const msg = emailCheck.error || 'Please enter a valid email address.';
+      setFieldErrors({ email: msg });
       setErrorMessage(msg);
       showToast(msg, 'error');
       return;
     }
 
+    setFieldErrors({});
+    setEmail(emailCheck.normalized);
     setIsSendingOtp(true);
     try {
-      await sendRecoveryOtp(normalizedEmail);
-      setEmail(normalizedEmail);
+      await sendRecoveryOtp(emailCheck.normalized);
       setStep(2);
-      const info = `6-digit recovery OTP sent to ${normalizedEmail}`;
-      showToast(info, 'success');
+      showToast(`6-digit recovery OTP sent to ${emailCheck.normalized}`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to send password reset OTP.';
+      const msg = formatAuthErrorMessage(err, 'reset');
       setErrorMessage(msg);
       showToast(msg, 'error');
     } finally {
@@ -89,18 +98,18 @@ export default function ForgotPasswordPage() {
   const handleResendOtp = async () => {
     if (isSendingOtp || resendCountdown > 0) return;
     setErrorMessage('');
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !normalizedEmail.includes('@')) {
+    const emailCheck = validateEmailWithTypoCheck(email);
+    if (!emailCheck.valid) {
       setStep(1);
       return;
     }
 
     setIsSendingOtp(true);
     try {
-      await sendRecoveryOtp(normalizedEmail);
-      showToast(`New 6-digit recovery OTP sent to ${normalizedEmail}`, 'success');
+      await sendRecoveryOtp(emailCheck.normalized);
+      showToast(`New 6-digit recovery OTP sent to ${emailCheck.normalized}`, 'success');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to resend recovery OTP.';
+      const msg = formatAuthErrorMessage(err, 'reset');
       setErrorMessage(msg);
       showToast(msg, 'error');
     } finally {
@@ -115,26 +124,27 @@ export default function ForgotPasswordPage() {
 
     const normalizedEmail = email.trim().toLowerCase();
     const cleanOtp = otpCode.trim();
+    const errs: Record<string, string> = {};
 
     if (!/^\d{6}$/.test(cleanOtp)) {
-      const msg = 'Enter the 6-digit OTP code sent to your email.';
-      setErrorMessage(msg);
-      showToast(msg, 'error');
-      return;
+      errs.otp = 'Enter the 6-digit OTP code sent to your email.';
     }
     if (newPassword.length < 6) {
-      const msg = 'New password must be at least 6 characters long.';
-      setErrorMessage(msg);
-      showToast(msg, 'error');
-      return;
+      errs.newPassword = 'New password must be at least 6 characters long.';
     }
     if (newPassword !== confirmPassword) {
-      const msg = 'New password and confirmation password do not match.';
-      setErrorMessage(msg);
-      showToast(msg, 'error');
+      errs.confirmPassword = 'New password and confirmation password do not match.';
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      const first = Object.values(errs)[0];
+      setErrorMessage(first);
+      showToast(first, 'error');
       return;
     }
 
+    setFieldErrors({});
     setIsUpdatingPassword(true);
     try {
       const { data, error: verifyError } = await supabase.auth.verifyOtp({
@@ -143,14 +153,14 @@ export default function ForgotPasswordPage() {
         type: 'recovery',
       });
       if (verifyError || !data?.user) {
-        throw new Error(verifyError?.message || 'Invalid or expired 6-digit recovery OTP.');
+        throw verifyError || new Error('Invalid or expired 6-digit recovery OTP.');
       }
 
       const { error: updateError } = await supabase.auth.updateUser({
         password: newPassword,
       });
       if (updateError) {
-        throw new Error(updateError.message || 'Unable to update password. Please try again.');
+        throw updateError;
       }
 
       await refreshAuthUser();
@@ -162,7 +172,7 @@ export default function ForgotPasswordPage() {
         router.push('/portal');
       }, 1200);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Password recovery failed. Please check your OTP and try again.';
+      const msg = formatAuthErrorMessage(err, 'reset');
       setErrorMessage(msg);
       showToast(msg, 'error');
     } finally {
@@ -228,7 +238,7 @@ export default function ForgotPasswordPage() {
             )}
 
             {step === 1 ? (
-              <form onSubmit={handleRequestOtp} className="space-y-4">
+              <form onSubmit={handleRequestOtp} noValidate className="space-y-4">
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1.5">
                     Registered Email Address
@@ -238,13 +248,36 @@ export default function ForgotPasswordPage() {
                     <input
                       type="email"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEmail(val);
+                        const check = validateEmailWithTypoCheck(val);
+                        setEmailTypoSuggestion(check.typoSuggestion || null);
+                        if (fieldErrors.email && check.valid) setFieldErrors((p) => ({ ...p, email: '' }));
+                      }}
+                      onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
                       placeholder="candidate@example.com"
                       required
                       autoComplete="email"
-                      className="w-full pl-9 pr-3 py-2.5 text-xs rounded-xl border border-slate-700/80 bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all"
+                      className={`w-full pl-9 pr-3 py-2.5 text-xs rounded-xl border bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all ${
+                        fieldErrors.email ? 'border-rose-500' : 'border-slate-700/80'
+                      }`}
                     />
                   </div>
+                  {fieldErrors.email && <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.email}</p>}
+                  {emailTypoSuggestion && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmail(emailTypoSuggestion);
+                        setEmailTypoSuggestion(null);
+                      }}
+                      className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 hover:underline"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                      <span>Did you mean <strong>{emailTypoSuggestion}</strong>? Click to fix</span>
+                    </button>
+                  )}
                 </div>
 
                 <button
@@ -266,7 +299,7 @@ export default function ForgotPasswordPage() {
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleResetPassword} className="space-y-4">
+              <form onSubmit={handleResetPassword} noValidate className="space-y-4">
                 {/* Active Email Pill & Resend OTP Row */}
                 <div className="p-3 rounded-xl bg-[#0b1120]/70 border border-slate-800 flex items-center justify-between gap-2">
                   <div className="min-w-0">
@@ -317,13 +350,19 @@ export default function ForgotPasswordPage() {
                       inputMode="numeric"
                       maxLength={6}
                       value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      onChange={(e) => {
+                        setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                        if (fieldErrors.otp) setFieldErrors((p) => ({ ...p, otp: '' }));
+                      }}
                       placeholder="123456"
                       required
                       disabled={Boolean(successMessage)}
-                      className="w-full pl-9 pr-3 py-2.5 text-sm font-mono tracking-[0.25em] rounded-xl border border-slate-700/80 bg-[#0b1120]/80 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60"
+                      className={`w-full pl-9 pr-3 py-2.5 text-sm font-mono tracking-[0.25em] rounded-xl border bg-[#0b1120]/80 text-white placeholder:text-slate-600 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60 ${
+                        fieldErrors.otp ? 'border-rose-500' : 'border-slate-700/80'
+                      }`}
                     />
                   </div>
+                  {fieldErrors.otp && <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.otp}</p>}
                 </div>
 
                 {/* New Password */}
@@ -336,13 +375,20 @@ export default function ForgotPasswordPage() {
                     <input
                       type={showNewPassword ? 'text' : 'password'}
                       value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
+                      onChange={(e) => {
+                        setNewPassword(e.target.value);
+                        if (fieldErrors.newPassword && e.target.value.length >= 6) {
+                          setFieldErrors((p) => ({ ...p, newPassword: '' }));
+                        }
+                      }}
                       placeholder="Minimum 6 characters"
                       minLength={6}
                       required
                       autoComplete="new-password"
                       disabled={Boolean(successMessage)}
-                      className="w-full pl-9 pr-9 py-2.5 text-xs rounded-xl border border-slate-700/80 bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60"
+                      className={`w-full pl-9 pr-9 py-2.5 text-xs rounded-xl border bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60 ${
+                        fieldErrors.newPassword ? 'border-rose-500' : 'border-slate-700/80'
+                      }`}
                     />
                     <button
                       type="button"
@@ -353,6 +399,7 @@ export default function ForgotPasswordPage() {
                       {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {fieldErrors.newPassword && <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.newPassword}</p>}
                 </div>
 
                 {/* Confirm Password */}
@@ -365,13 +412,20 @@ export default function ForgotPasswordPage() {
                     <input
                       type={showConfirmPassword ? 'text' : 'password'}
                       value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value);
+                        if (fieldErrors.confirmPassword && e.target.value === newPassword) {
+                          setFieldErrors((p) => ({ ...p, confirmPassword: '' }));
+                        }
+                      }}
                       placeholder="Re-enter your new password"
                       minLength={6}
                       required
                       autoComplete="new-password"
                       disabled={Boolean(successMessage)}
-                      className="w-full pl-9 pr-9 py-2.5 text-xs rounded-xl border border-slate-700/80 bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60"
+                      className={`w-full pl-9 pr-9 py-2.5 text-xs rounded-xl border bg-[#0b1120]/80 text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:border-transparent transition-all disabled:opacity-60 ${
+                        fieldErrors.confirmPassword ? 'border-rose-500' : 'border-slate-700/80'
+                      }`}
                     />
                     <button
                       type="button"
@@ -382,6 +436,9 @@ export default function ForgotPasswordPage() {
                       {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {fieldErrors.confirmPassword && (
+                    <p className="mt-1 text-[11px] text-rose-400">{fieldErrors.confirmPassword}</p>
+                  )}
                 </div>
 
                 <button
@@ -430,7 +487,7 @@ export default function ForgotPasswordPage() {
       </main>
 
       <footer className="py-4 text-center text-xs text-slate-500 border-t border-slate-800/80">
-        &copy; {new Date().getFullYear()} Danish Immigration &amp; Candidate Portal &middot; Private Recruitment Agency Desk.
+        &copy; {new Date().getFullYear()} Danish Immigration &amp; Global Candidate Portal &middot; Private Recruitment Agency Desk.
       </footer>
     </div>
   );

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { CandidateRecord, InterviewPreparationChecklist } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useToast } from '@/context/ToastContext';
+import { formatGlobalSchedule } from '@/utils/globalValidation';
 import {
   CalendarDays,
   CheckCircle2,
@@ -74,6 +75,8 @@ export const CandidateProcessPanel: React.FC<{ candidate: CandidateRecord }> = (
 
   const interview = candidate.processMeta?.videoInterview;
   const appointment = candidate.processMeta?.applicationCenter;
+  const interviewSchedule = interview ? formatGlobalSchedule(interview.scheduledAt) : null;
+  const appointmentSchedule = appointment ? formatGlobalSchedule(appointment.scheduledAt) : null;
 
   const handlePrintSlip = () => {
     window.print();
@@ -123,17 +126,13 @@ export const CandidateProcessPanel: React.FC<{ candidate: CandidateRecord }> = (
 
             <div className="p-3 bg-white/80 dark:bg-slate-900/80 rounded-xl border border-blue-100 dark:border-blue-900 space-y-1">
               <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                {new Date(interview.scheduledAt).toLocaleString([], {
-                  weekday: 'short',
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
+                {interviewSchedule?.cetDisplay}
+              </div>
+              <div className="text-[11px] font-medium text-blue-700 dark:text-blue-300">
+                Your local time: {interviewSchedule?.localDisplay}
               </div>
               <div className="text-xs text-slate-600 dark:text-slate-300">
-                Assigned Officer: <strong className="text-slate-800 dark:text-slate-200">{interview.coordinatorName}</strong>
+                Assigned Coordinator: <strong className="text-slate-800 dark:text-slate-200">{interview.coordinatorName}</strong>
               </div>
               <div className="text-[11px] font-mono text-slate-500">
                 Meeting ID: {interview.meetingId || 'Direct Link'} &middot; Passcode: {interview.passcode || 'Direct'}
@@ -218,14 +217,10 @@ export const CandidateProcessPanel: React.FC<{ candidate: CandidateRecord }> = (
 
             <div className="p-3 bg-white/80 dark:bg-slate-900/80 rounded-xl border border-emerald-100 dark:border-emerald-900 space-y-1">
               <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                {new Date(appointment.scheduledAt).toLocaleString([], {
-                  weekday: 'short',
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })}
+                {appointmentSchedule?.cetDisplay}
+              </div>
+              <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                Your local time: {appointmentSchedule?.localDisplay}
               </div>
               <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                 Venue: {appointment.location}

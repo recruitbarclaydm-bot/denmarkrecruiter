@@ -60,7 +60,7 @@ export const VerifiedKycDossierView: React.FC<VerifiedKycDossierViewProps> = ({
       }
     : hasSubmittedData
     ? {
-        label: 'Under Review',
+        label: 'Submitted — Under Coordinator Review',
         badgeClass: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
         Icon: Clock,
       }

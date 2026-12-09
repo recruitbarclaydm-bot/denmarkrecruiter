@@ -65,7 +65,7 @@ const documentSlots = [
   },
   {
     id: 'citizenship',
-    name: 'Nepalese Citizenship Certificate (Citizenship / National ID)',
+    name: 'National ID / Citizenship Certificate',
     category: 'Core Citizenship',
     aliases: ['citizenship', 'national id'],
     required: true,
@@ -86,7 +86,7 @@ const documentSlots = [
   },
   {
     id: 'police',
-    name: 'Nepal Police Clearance Certificate (PCC)',
+    name: 'Police Clearance Certificate (PCC)',
     category: 'Core Police Clearance',
     aliases: ['police', 'clearance certificate', 'pcc'],
     required: true,
@@ -135,8 +135,8 @@ const textFields: { key: keyof KycFormValues; label: string; type?: string }[] =
   { key: 'full_name', label: 'Full legal name', type: 'text' },
   { key: 'dob', label: 'Date of birth', type: 'text' },
   { key: 'nationality', label: 'Nationality', type: 'text' },
-  { key: 'address', label: 'Permanent address in Nepal', type: 'text' },
-  { key: 'phone', label: 'Mobile number (+977)', type: 'tel' },
+  { key: 'address', label: 'Permanent residential address', type: 'text' },
+  { key: 'phone', label: 'International mobile number (with country code)', type: 'tel' },
   { key: 'passport_number', label: 'Passport number', type: 'text' },
   { key: 'passport_expiry', label: 'Passport expiry', type: 'date' },
   { key: 'father_name', label: "Father's full name", type: 'text' },
@@ -295,7 +295,7 @@ export const MandatoryOnboardingWizard: React.FC<MandatoryOnboardingWizardProps>
               <ShieldCheck className="h-4 w-4" /> Mandatory candidate onboarding
             </div>
             <h1 className="mt-1 text-lg font-extrabold text-slate-900 dark:text-slate-100">Dossier &amp; Biometric Readiness</h1>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Complete your photo, Nepal KYC details, and required dossier scans.</p>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Complete your photo, identity KYC details, and required dossier scans.</p>
           </div>
           <div className="min-w-52 sm:w-64">
             <div className="flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-300">

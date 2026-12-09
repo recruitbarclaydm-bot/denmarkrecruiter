@@ -135,17 +135,17 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
 
   // Stage 5 VFS Scheduler
   const [centerLocation, setCenterLocation] = useState(
-    candidate.processMeta?.applicationCenter?.location || 'VFS Global Kathmandu, Chhaya Center 3rd Floor, Thamel'
+    candidate.processMeta?.applicationCenter?.location || 'VFS Global Accredited Application Center'
   );
   const [appointmentAt, setAppointmentAt] = useState(
     candidate.processMeta?.applicationCenter?.scheduledAt || ''
   );
   const [appointmentRef, setAppointmentRef] = useState(
-    candidate.processMeta?.applicationCenter?.referenceCode || `VFS-KTM-${Math.floor(100000 + Math.random() * 900000)}`
+    candidate.processMeta?.applicationCenter?.referenceCode || `VFS-APP-${Math.floor(100000 + Math.random() * 900000)}`
   );
   const [appointmentNotes, setAppointmentNotes] = useState(
     candidate.processMeta?.applicationCenter?.documentNotes ||
-      'Mandatory: Original Nepalese Passport, Printed SIRI Biometrics Authorization, 2 passport photos, and printed appointment slip.'
+      'Mandatory: Original Passport, Printed SIRI Biometrics Authorization, 2 passport photos, and printed appointment slip.'
   );
 
   // Notice & WhatsApp
@@ -189,15 +189,15 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
         'Please have your original passport in hand. Ensure adequate lighting and quiet room for high-definition biometric verification.'
     );
     setCenterLocation(
-      candidate.processMeta?.applicationCenter?.location || 'VFS Global Kathmandu, Chhaya Center 3rd Floor, Thamel'
+      candidate.processMeta?.applicationCenter?.location || 'VFS Global Accredited Application Center'
     );
     setAppointmentAt(candidate.processMeta?.applicationCenter?.scheduledAt || '');
     setAppointmentRef(
-      candidate.processMeta?.applicationCenter?.referenceCode || `VFS-KTM-${Math.floor(100000 + Math.random() * 900000)}`
+      candidate.processMeta?.applicationCenter?.referenceCode || `VFS-APP-${Math.floor(100000 + Math.random() * 900000)}`
     );
     setAppointmentNotes(
       candidate.processMeta?.applicationCenter?.documentNotes ||
-        'Mandatory: Original Nepalese Passport, Printed SIRI Biometrics Authorization, 2 passport photos, and printed appointment slip.'
+        'Mandatory: Original Passport, Printed SIRI Biometrics Authorization, 2 passport photos, and printed appointment slip.'
     );
     setCoordinatorNotes(adminCrmMetadata[candidate.id]?.notes || '');
     setPriority(adminCrmMetadata[candidate.id]?.priority || 'Normal');
@@ -799,7 +799,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                   <input
                     value={centerLocation}
                     onChange={(e) => setCenterLocation(e.target.value)}
-                    placeholder="e.g. VFS Global Kathmandu, Chhaya Center 3rd Floor"
+                    placeholder="e.g. VFS Global Application Center (City & Street)"
                     className={inputClass}
                   />
                 </label>
@@ -948,7 +948,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                 rows={2}
                 value={evalNotes}
                 onChange={(e) => setEvalNotes(e.target.value)}
-                placeholder="e.g. Applicant shows high motivation, clear farm experience in Nepal, passport authenticated..."
+                placeholder="e.g. Applicant shows high motivation, verified trade experience, passport authenticated..."
                 className={inputClass}
               />
             </div>

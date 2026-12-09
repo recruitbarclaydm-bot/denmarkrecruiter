@@ -17,11 +17,13 @@ import { generateDocumentPdf } from '@/lib/pdfGenerator';
 import { seedDipakAndNokha } from '@/lib/cloudSeeder';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import { DocumentRecord, StageNumber, DocumentStatus, AccountStatus, KycStatus } from '@/types';
+import { findCountryByNameOrNationality } from '@/data/countryDialCodes';
 import JSZip from 'jszip';
 import { supabase, getSignedDocumentUrl } from '@/lib/supabase';
 import {
   Search,
   Filter,
+  Globe,
   UserCheck,
   ShieldCheck,
   ArrowRight,
@@ -100,6 +102,7 @@ export default function AdminPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilterTab, setActiveFilterTab] = useState<'all' | 'pending' | 'action_required' | 'approved'>('all');
   const [activeFunnel, setActiveFunnel] = useState<FunnelKey>('all');
+  const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [isActivityOpen, setIsActivityOpen] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<string>('');
@@ -220,6 +223,14 @@ export default function AdminPage() {
   const activeDoc = candidateKycDocs.find((d) => d.id === selectedDocId) || candidateKycDocs[0];
   const extendedKyc = activeCandidate.extendedKyc || {};
 
+  const availableCountries = Array.from(
+    new Set(
+      candidates
+        .map((c) => (c.nationality || '').trim())
+        .filter((n) => n.length > 0 && n.toLowerCase() !== 'pending')
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
   // Candidates filtering
   const filteredCandidates = candidates.filter((c) => {
     const q = searchQuery.toLowerCase();
@@ -227,10 +238,18 @@ export default function AdminPage() {
       c.name.toLowerCase().includes(q) ||
       c.passportNumber.toLowerCase().includes(q) ||
       c.email.toLowerCase().includes(q) ||
+      (c.nationality || '').toLowerCase().includes(q) ||
       (c.siriCaseOrder?.caseOrderId || '').toLowerCase().includes(q) ||
       (c.employer?.sponsorCode || '').toLowerCase().includes(q);
 
     if (!matchesSearch) return false;
+
+    if (
+      selectedCountryFilter !== 'all' &&
+      (c.nationality || '').trim().toLowerCase() !== selectedCountryFilter.toLowerCase()
+    ) {
+      return false;
+    }
 
     if (activeFunnel === 'pending' && !(c.accountStatus === 'pending_approval' || c.kycStatus === 'submitted' || c.kycStatus === 'pending')) return false;
     if (activeFunnel === 'documents' && !c.documents.some((document) => !(document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && (document.status === 'pending' || document.status === 'signed_pending_review'))) return false;
@@ -926,6 +945,34 @@ Please log in to complete your KYC declaration and review official documents.`;
                   </button>
                 );
               })}
+
+              {/* Global Country / Nationality Filter */}
+              <div className="relative flex items-center">
+                <Globe className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 absolute left-2 pointer-events-none" />
+                <select
+                  aria-label="Filter candidates by country or nationality"
+                  value={selectedCountryFilter}
+                  onChange={(e) => setSelectedCountryFilter(e.target.value)}
+                  className={`pl-7 pr-6 py-1 text-[11px] font-bold rounded-lg border transition-all appearance-none cursor-pointer ${
+                    selectedCountryFilter !== 'all'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-300'
+                  }`}
+                >
+                  <option value="all">All Countries ({candidates.length})</option>
+                  {availableCountries.map((countryName) => {
+                    const matched = findCountryByNameOrNationality(countryName);
+                    const count = candidates.filter(
+                      (c) => (c.nationality || '').trim().toLowerCase() === countryName.toLowerCase()
+                    ).length;
+                    return (
+                      <option key={countryName} value={countryName}>
+                        {matched ? `${matched.flag} ${countryName}` : countryName} ({count})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -1175,6 +1222,13 @@ Please log in to complete your KYC declaration and review official documents.`;
 
                     {/* Status & Priority Pills */}
                     <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
+                      {c.nationality && c.nationality.toLowerCase() !== 'pending' && (
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/10 inline-flex items-center gap-1">
+                          <span>{findCountryByNameOrNationality(c.nationality)?.flag || '🌐'}</span>
+                          <span>{c.nationality}</span>
+                        </span>
+                      )}
+
                       {pri === 'High Priority' && (
                         <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
                           🔥 High Priority
@@ -1289,6 +1343,13 @@ Please log in to complete your KYC declaration and review official documents.`;
                       <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
                         {activeCandidate.jobTitle}
                       </span>
+
+                      {activeCandidate.nationality && activeCandidate.nationality.toLowerCase() !== 'pending' && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/10 inline-flex items-center gap-1">
+                          <span>{findCountryByNameOrNationality(activeCandidate.nationality)?.flag || '🌐'}</span>
+                          <span>{activeCandidate.nationality}</span>
+                        </span>
+                      )}
 
                       {/* Active Passport Alert */}
                       {getPassportValidityAlert(activeCandidate) && (

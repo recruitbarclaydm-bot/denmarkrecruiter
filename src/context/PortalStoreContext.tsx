@@ -23,7 +23,7 @@ import {
   DispatchedWorkflowStatus,
   SchemeType,
 } from '@/types';
-import { compressImageFile } from '@/utils/imageCompression';
+import { prepareUploadFile } from '@/utils/imageCompression';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import {
   buildCandidateStoragePath,
@@ -118,6 +118,7 @@ interface PortalStoreContextType {
     firstName: string;
     lastName: string;
     phone: string;
+    nationality?: string;
     scheme?: SchemeType;
   }) => Promise<void>;
   markNotificationRead: (candidateId: string, notifId: string) => void;
@@ -632,11 +633,6 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const uploadCandidateAvatar = async (candidateId: string, file: File) => {
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      throw new Error('Choose a JPG, PNG, or WEBP image.');
-    }
-    if (file.size > 10 * 1024 * 1024) throw new Error('Profile photo must be 10MB or smaller.');
-
     const existingCandidate = candidatesRef.current.find((item) => item.id === candidateId);
     if (
       existingCandidate &&
@@ -645,8 +641,16 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       throw new Error('Your KYC dossier is already verified and locked by your coordinator.');
     }
 
-    const compression = await compressImageFile(file, { maxWidth: 600, maxHeight: 800, quality: 0.85 });
+    const compression = await prepareUploadFile(file, {
+      maxWidth: 600,
+      maxHeight: 800,
+      quality: 0.85,
+      maxSizeBytes: 10 * 1024 * 1024,
+    });
     const uploadFile = compression.file;
+    if (!uploadFile.type.startsWith('image/')) {
+      throw new Error('Choose a JPG, PNG, WEBP, or HEIC/HEIF image.');
+    }
     const storagePath = buildCandidateStoragePath(candidateId, uploadFile.name, 'avatar_');
     const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
       contentType: uploadFile.type,
@@ -728,12 +732,12 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     file: File,
     existingDocumentId?: string
   ) => {
-    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      throw new Error('Choose a PDF, JPG, PNG, or WEBP document.');
-    }
-    if (file.size > 15 * 1024 * 1024) throw new Error('Document must be 15MB or smaller.');
-
-    const compression = await compressImageFile(file, { maxWidth: 1800, maxHeight: 2400, quality: 0.82 });
+    const compression = await prepareUploadFile(file, {
+      maxWidth: 1800,
+      maxHeight: 2400,
+      quality: 0.82,
+      maxSizeBytes: 10 * 1024 * 1024,
+    });
     const uploadFile = compression.file;
     const storagePath = buildCandidateStoragePath(candidateId, uploadFile.name);
     const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
@@ -1300,16 +1304,15 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     payment?: { amount: number; currency: 'EUR' | 'NPR' | 'USD' } | null,
     actor = 'Coordinator Desk'
   ) => {
-    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      throw new Error('Attach a PDF, JPG, or PNG file.');
-    }
-    if (file.size > 5 * 1024 * 1024) throw new Error('File must be 5MB or smaller.');
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     if (!candidate) throw new Error('Candidate profile is not available.');
 
-    const uploadFile = file.type.startsWith('image/')
-      ? (await compressImageFile(file, { maxWidth: 1800, maxHeight: 2400, quality: 0.85 })).file
-      : file;
+    const { file: uploadFile } = await prepareUploadFile(file, {
+      maxWidth: 1800,
+      maxHeight: 2400,
+      quality: 0.85,
+      maxSizeBytes: 10 * 1024 * 1024,
+    });
     const sanitizedFilename = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const storagePath = `${candidateId}/dispatched_${Date.now()}_${sanitizedFilename}`;
     const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
@@ -1379,24 +1382,17 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     receiptFile?: File | null,
     transactionRef?: string
   ) => {
-    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(signedFile.type)) {
-      throw new Error('Signed document must be PDF, JPG, or PNG.');
-    }
-    if (signedFile.size > 10 * 1024 * 1024) throw new Error('Signed document must be 10MB or smaller.');
-    if (receiptFile) {
-      if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(receiptFile.type)) {
-        throw new Error('Payment receipt must be PDF, JPG, or PNG.');
-      }
-      if (receiptFile.size > 10 * 1024 * 1024) throw new Error('Payment receipt must be 10MB or smaller.');
-    }
-
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     const targetDoc = candidate?.documents.find((d) => d.id === docId);
     if (!candidate || !targetDoc) throw new Error('Dispatched document record not found.');
 
-    const processedSigned = signedFile.type.startsWith('image/')
-      ? (await compressImageFile(signedFile, { maxWidth: 1800, maxHeight: 2400, quality: 0.85 })).file
-      : signedFile;
+    const processedSignedResult = await prepareUploadFile(signedFile, {
+      maxWidth: 1800,
+      maxHeight: 2400,
+      quality: 0.85,
+      maxSizeBytes: 10 * 1024 * 1024,
+    });
+    const processedSigned = processedSignedResult.file;
     const safeSignedName = processedSigned.name.replace(/[^a-zA-Z0-9._-]/g, '_');
     const signedStoragePath = `${candidateId}/signed_${Date.now()}_${safeSignedName}`;
     const { error: signedUpErr } = await supabase.storage.from('dossier-documents').upload(signedStoragePath, processedSigned, {
@@ -1407,9 +1403,13 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     let receiptStoragePath = targetDoc.receiptStoragePath;
     if (receiptFile) {
-      const processedReceipt = receiptFile.type.startsWith('image/')
-        ? (await compressImageFile(receiptFile, { maxWidth: 1800, maxHeight: 2400, quality: 0.85 })).file
-        : receiptFile;
+      const processedReceiptResult = await prepareUploadFile(receiptFile, {
+        maxWidth: 1800,
+        maxHeight: 2400,
+        quality: 0.85,
+        maxSizeBytes: 10 * 1024 * 1024,
+      });
+      const processedReceipt = processedReceiptResult.file;
       const safeReceiptName = processedReceipt.name.replace(/[^a-zA-Z0-9._-]/g, '_');
       receiptStoragePath = `${candidateId}/receipt_${Date.now()}_${safeReceiptName}`;
       const { error: receiptUpErr } = await supabase.storage.from('dossier-documents').upload(receiptStoragePath, processedReceipt, {
@@ -2005,7 +2005,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       passportNumber: '',
       passportExpiry: '',
       dob: '',
-      nationality: data.nationality || 'Nepalese',
+      nationality: data.nationality || '',
       permanentAddress: '',
       phone: '',
       accountStatus: 'approved',
@@ -2122,7 +2122,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (!policeClearance?.storagePath || policeClearance.status !== 'verified') {
         return {
           success: false,
-          reason: 'Stage 4/5 clearance is locked until a real Nepal Police Clearance Certificate is uploaded and verified.',
+          reason: 'Stage 4/5 clearance is locked until a valid Police Clearance Certificate is uploaded and verified.',
         };
       }
     }
@@ -2267,9 +2267,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       passportNumber: data.passportNumber.trim(),
       passportExpiry: data.passportExpiry || '2032-12-31',
       dob: data.dob,
-      nationality: data.nationality || 'Nepalese',
-      permanentAddress: data.permanentAddress || 'Kathmandu, Nepal',
-      phone: data.phone || '+977-9800000000',
+      nationality: data.nationality || '',
+      permanentAddress: data.permanentAddress || '',
+      phone: data.phone || '',
       jobTitle: data.jobTitle || (isHerdsman ? 'Herdsman / Agricultural Specialist' : 'Agriculturist'),
       schemeType: data.scheme,
       contractDuration: isHerdsman ? '24 Months (Extendable to Permanent)' : 'January 2027 – June 2028',
@@ -2316,7 +2316,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           number: 4,
           titleKey: 'stage4',
           title: 'VFS Biometrics & Passport Presentation',
-          description: 'Sign biometric consent declaration & present passport at VFS Global Kathmandu.',
+          description: 'Sign biometric consent declaration & present passport at your designated VFS Global / Embassy Center.',
           status: 'pending',
         },
         {
@@ -2345,12 +2345,12 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       },
       vfsAppointment: {
         refNumber: vfsRef,
-        centerName: 'VFS Global Kathmandu',
-        address: 'Level 4, Chhaya Center, Amrit Marg, Thamel, Kathmandu 44600, Nepal',
+        centerName: 'Designated Visa Application Center (VFS / Embassy)',
+        address: 'Applicant Jurisdiction Center (Confirmed Post-Approval)',
         appointmentDate: 'Scheduled Post-Approval',
         isoDateTime: new Date(Date.now() + 14 * 86400000).toISOString(),
         status: 'booked',
-        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=VFS+Global+Kathmandu+Chhaya+Center+Thamel',
+        googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=VFS+Global+Visa+Application+Centre',
       },
       denbarAccount: !isHerdsman
         ? {
@@ -2421,6 +2421,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     firstName: string;
     lastName: string;
     phone: string;
+    nationality?: string;
     scheme?: SchemeType;
   }): Promise<void> => {
     const cleanEmail = params.email.trim().toLowerCase();
@@ -2457,7 +2458,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         passport_number: '',
         passport_expiry: null,
         dob: '',
-        nationality: 'Nepalese',
+        nationality: params.nationality?.trim() || '',
         address: '',
         phone: params.phone.trim(),
         scheme,

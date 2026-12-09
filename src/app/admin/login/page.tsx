@@ -7,7 +7,8 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/context/ToastContext';
 import { Header } from '@/components/shared/Header';
-import { Lock, Mail, ArrowRight, ShieldCheck, ShieldAlert } from 'lucide-react';
+import { Lock, Mail, ArrowRight, ShieldCheck, ShieldAlert, Eye, EyeOff } from 'lucide-react';
+import { validateEmailWithTypoCheck, formatAuthErrorMessage } from '@/utils/globalValidation';
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -17,9 +18,12 @@ export default function AdminLoginPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [shake, setShake] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
 
   // If already logged in as admin, redirect to /admin
   useEffect(() => {
@@ -31,16 +35,23 @@ export default function AdminLoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    if (!email || !password) {
-      showToast('Please enter caseworker credentials.', 'error');
+    setEmailError('');
+    setPasswordError('');
+
+    const emailCheck = validateEmailWithTypoCheck(email);
+    if (!emailCheck.valid || !password) {
+      if (!emailCheck.valid) setEmailError(emailCheck.error || 'Valid staff email required.');
+      if (!password) setPasswordError('Security password is required.');
+      showToast('Please enter valid caseworker credentials.', 'error');
       setShake(true);
       setTimeout(() => setShake(false), 500);
       return;
     }
 
+    setEmail(emailCheck.normalized);
     setIsLoading(true);
     // Explicitly restrict to admin only
-    const res = await login(email, password, 'admin');
+    const res = await login(emailCheck.normalized, password, 'admin');
     setIsLoading(false);
 
     if (res.success && res.role === 'admin') {
@@ -49,7 +60,7 @@ export default function AdminLoginPage() {
     } else {
       setShake(true);
       setTimeout(() => setShake(false), 500);
-      const err = res.errorReason || 'Access Denied: Invalid administrative credentials.';
+      const err = formatAuthErrorMessage(res.errorReason || 'Access Denied: Invalid administrative credentials.', 'login');
       setErrorMessage(err);
       showToast(err, 'error');
     }
@@ -95,7 +106,7 @@ export default function AdminLoginPage() {
           )}
 
           {/* Form */}
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div>
               <label className="text-xs font-bold text-slate-300 block mb-1">
                 Official Staff Email Address
@@ -105,12 +116,19 @@ export default function AdminLoginPage() {
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (emailError) setEmailError('');
+                  }}
+                  onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
                   placeholder="Enter staff email"
                   required
-                  className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border border-slate-700 bg-slate-900 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className={`w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border bg-slate-900 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                    emailError ? 'border-red-500' : 'border-slate-700'
+                  }`}
                 />
               </div>
+              {emailError && <p className="mt-1 text-[11px] text-red-400">{emailError}</p>}
             </div>
 
             <div>
@@ -120,14 +138,28 @@ export default function AdminLoginPage() {
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (passwordError) setPasswordError('');
+                  }}
                   placeholder="Enter security password"
                   required
-                  className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border border-slate-700 bg-slate-900 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className={`w-full pl-9 pr-10 py-2.5 text-xs rounded-lg border bg-slate-900 text-slate-100 placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 ${
+                    passwordError ? 'border-red-500' : 'border-slate-700'
+                  }`}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 transition-colors"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
+              {passwordError && <p className="mt-1 text-[11px] text-red-400">{passwordError}</p>}
             </div>
 
             <button

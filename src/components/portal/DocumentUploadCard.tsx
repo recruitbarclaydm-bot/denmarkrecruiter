@@ -28,8 +28,8 @@ export const DocumentUploadCard: React.FC<{ isLocked?: boolean }> = ({ isLocked 
     if (!files || files.length === 0 || isLocked) return;
     setUploadError('');
 
-    const validExtensions = ['pdf', 'png', 'jpg', 'jpeg', 'webp'];
-    const maxSizeBytes = 15 * 1024 * 1024; // 15MB
+    const validExtensions = ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'heic', 'heif'];
+    const maxSizeBytes = 10 * 1024 * 1024; // 10MB
     const fileList = Array.from(files);
 
     setIsUploading(true);
@@ -37,10 +37,10 @@ export const DocumentUploadCard: React.FC<{ isLocked?: boolean }> = ({ isLocked 
       for (const file of fileList) {
         const ext = file.name.split('.').pop()?.toLowerCase() || '';
         if (!validExtensions.includes(ext)) {
-          throw new Error(`Invalid file type "${file.name}". Only PDF, JPG, PNG, and WEBP are accepted.`);
+          throw new Error(`Unsupported file format ("${file.name}"). Upload PDF, JPG, PNG, WEBP, or HEIC/HEIF.`);
         }
         if (file.size > maxSizeBytes) {
-          throw new Error(`File "${file.name}" exceeds the 15 MB limit.`);
+          throw new Error(`File "${file.name}" exceeds the 10 MB limit.`);
         }
 
         const docTitle = customTitle.trim() || `${selectedCategory} — ${file.name}`;
@@ -116,7 +116,7 @@ export const DocumentUploadCard: React.FC<{ isLocked?: boolean }> = ({ isLocked 
         <input
           ref={fileInputRef}
           type="file"
-          accept=".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/jpeg,image/png,image/webp"
+          accept=".pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
           multiple
           disabled={isLocked || isUploading}
           className="hidden"

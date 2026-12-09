@@ -8,7 +8,8 @@ import { usePortalStore } from '@/context/PortalStoreContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/context/ToastContext';
 import { Header } from '@/components/shared/Header';
-import { Lock, Mail, ArrowRight } from 'lucide-react';
+import { validateEmailWithTypoCheck, formatAuthErrorMessage } from '@/utils/globalValidation';
+import { Lock, Mail, ArrowRight, Eye, EyeOff, AlertTriangle } from 'lucide-react';
 
 export default function CandidateLoginPage() {
   const router = useRouter();
@@ -19,9 +20,13 @@ export default function CandidateLoginPage() {
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [shake, setShake] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [emailError, setEmailError] = useState('');
+  const [passwordError, setPasswordError] = useState('');
+  const [emailTypoSuggestion, setEmailTypoSuggestion] = useState<string | null>(null);
 
   // If already logged in
   useEffect(() => {
@@ -47,16 +52,32 @@ export default function CandidateLoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
-    if (!email || !password) {
-      showToast('Please fill in both email and password.', 'error');
+    setEmailError('');
+    setPasswordError('');
+
+    const emailCheck = validateEmailWithTypoCheck(email);
+    setEmailTypoSuggestion(emailCheck.typoSuggestion || null);
+
+    let hasErr = false;
+    if (!emailCheck.valid) {
+      setEmailError(emailCheck.error || 'Valid email is required.');
+      hasErr = true;
+    }
+    if (!password) {
+      setPasswordError('Password is required.');
+      hasErr = true;
+    }
+    if (hasErr) {
+      showToast('Please check your email and password fields.', 'error');
       setShake(true);
       setTimeout(() => setShake(false), 500);
       return;
     }
 
+    setEmail(emailCheck.normalized);
     setIsLoading(true);
     // Explicitly restrict this public form to candidates only
-    const res = await login(email, password, 'candidate');
+    const res = await login(emailCheck.normalized, password, 'candidate');
     setIsLoading(false);
 
     if (res.success && res.role === 'candidate') {
@@ -70,7 +91,7 @@ export default function CandidateLoginPage() {
     } else {
       setShake(true);
       setTimeout(() => setShake(false), 500);
-      const err = res.errorReason || t('loginError');
+      const err = formatAuthErrorMessage(res.errorReason || t('loginError'), 'login');
       setErrorMessage(err);
       showToast(err, 'error');
     }
@@ -99,7 +120,7 @@ export default function CandidateLoginPage() {
               {t('loginHeading')}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xs mx-auto">
-              {t('loginSubheading')}
+              Global Recruitment Schemes &middot; Official International Applicant Portal
             </p>
           </div>
 
@@ -111,7 +132,7 @@ export default function CandidateLoginPage() {
           )}
 
           {/* Candidate Form */}
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div>
               <label className="text-xs font-bold text-slate-700 dark:text-slate-300 block mb-1">
                 {t('emailLabel')}
@@ -121,12 +142,37 @@ export default function CandidateLoginPage() {
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setEmail(val);
+                    const check = validateEmailWithTypoCheck(val);
+                    setEmailTypoSuggestion(check.typoSuggestion || null);
+                    if (emailError && check.valid) setEmailError('');
+                  }}
+                  onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
                   placeholder={t('emailPlaceholder')}
                   required
-                  className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                  className={`w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary ${
+                    emailError ? 'border-red-500 dark:border-red-500' : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
               </div>
+              {emailError && (
+                <p className="mt-1 text-[11px] font-medium text-red-600 dark:text-red-400">{emailError}</p>
+              )}
+              {emailTypoSuggestion && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmail(emailTypoSuggestion);
+                    setEmailTypoSuggestion(null);
+                  }}
+                  className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 hover:underline"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  <span>Did you mean <strong>{emailTypoSuggestion}</strong>? Click to fix</span>
+                </button>
+              )}
             </div>
 
             <div>
@@ -144,14 +190,30 @@ export default function CandidateLoginPage() {
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (passwordError && e.target.value) setPasswordError('');
+                  }}
                   placeholder={t('passwordPlaceholder')}
                   required
-                  className="w-full pl-9 pr-3 py-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary"
+                  className={`w-full pl-9 pr-10 py-2.5 text-xs rounded-lg border bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand-primary ${
+                    passwordError ? 'border-red-500 dark:border-red-500' : 'border-slate-300 dark:border-slate-700'
+                  }`}
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
+              {passwordError && (
+                <p className="mt-1 text-[11px] font-medium text-red-600 dark:text-red-400">{passwordError}</p>
+              )}
             </div>
 
             <button
@@ -179,7 +241,7 @@ export default function CandidateLoginPage() {
                 href="/track"
                 className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 inline-flex items-center gap-1 transition-colors"
               >
-                <span>🔍 Track Application Status (No Login Required) &rarr;</span>
+                <span>Track Application Status (No Login Required) &rarr;</span>
               </Link>
             </div>
           </div>
@@ -197,7 +259,7 @@ export default function CandidateLoginPage() {
           </Link>
         </div>
         <div>
-          &copy; {new Date().getFullYear()} Danish Immigration &amp; Candidate Portal · Private Recruitment Agency Desk.
+          &copy; {new Date().getFullYear()} Danish Immigration &amp; Global Candidate Portal &middot; Private Recruitment Agency Desk.
         </div>
       </footer>
     </div>

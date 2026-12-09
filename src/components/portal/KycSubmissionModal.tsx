@@ -34,9 +34,9 @@ export const KycSubmissionModal: React.FC<KycSubmissionModalProps> = ({
   const [passportNumber, setPassportNumber] = useState(candidate.passportNumber);
   const [passportExpiry, setPassportExpiry] = useState(candidate.passportExpiry || '2033-04-18');
   const [dob, setDob] = useState(candidate.dob || '1992-09-30');
-  const [nationality, setNationality] = useState(candidate.nationality || 'Nepal');
-  const [permanentAddress, setPermanentAddress] = useState(candidate.permanentAddress || 'Gorkha, Nepal');
-  const [phone, setPhone] = useState(candidate.phone || '+977-9701148461');
+  const [nationality, setNationality] = useState(candidate.nationality || '');
+  const [permanentAddress, setPermanentAddress] = useState(candidate.permanentAddress || '');
+  const [phone, setPhone] = useState(candidate.phone || '');
   const [workExperience, setWorkExperience] = useState(
     candidate.workExperienceSummary || 'Agricultural field management and seasonal crop cultivation'
   );
@@ -203,7 +203,7 @@ export const KycSubmissionModal: React.FC<KycSubmissionModalProps> = ({
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="+977-98..."
+                placeholder="+45 70 00 00 00"
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-brand-primary focus:outline-none"
               />
             </div>

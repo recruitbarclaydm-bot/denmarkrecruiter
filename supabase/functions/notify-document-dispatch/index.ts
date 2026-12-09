@@ -95,7 +95,17 @@ Deno.serve(async (req: Request) => {
     const safeCandidateName = candidateName || "Candidate";
     const safePurpose = purpose || "Please review, sign, and upload your completed document in the portal.";
     const hasPayment = Number.isFinite(numericAmount) && numericAmount > 0;
-    const formattedPayment = hasPayment ? `${currency} ${numericAmount.toFixed(numericAmount % 1 === 0 ? 0 : 2)}` : "";
+    const amountFormatted = hasPayment
+      ? numericAmount % 1 === 0
+        ? numericAmount.toFixed(0)
+        : numericAmount.toFixed(2)
+      : "";
+    const formattedPayment = hasPayment
+      ? currency.toUpperCase() === "EUR"
+        ? `€${amountFormatted} EUR`
+        : `${currency.toUpperCase()} ${amountFormatted}`
+      : "";
+    const portalUrl = "https://dmrec.in.net/portal";
 
     const subject = `New Document Ready in Your DMREC Portal: ${documentTitle}`;
 
@@ -105,16 +115,18 @@ Deno.serve(async (req: Request) => {
       `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
       "",
       `Document Title: ${documentTitle}`,
-      `Purpose / Coordinator Instructions: ${safePurpose}`,
-      ...(hasPayment ? [`Required Payment Amount: ${formattedPayment}`] : []),
+      `Official Case Notice: ${safePurpose}`,
+      ...(hasPayment ? [`Processing Fee: ${formattedPayment}`] : []),
       "",
       "How to complete this request:",
-      "1. Open your DMREC Candidate Portal and sign in with your registered email and password.",
+      `1. Open your DMREC Candidate Portal (${portalUrl}) and sign in with your registered email and password.`,
       '2. Go to the "Action Requests & Receipts" tab.',
       "3. Download the official document, review all details, and complete your signature.",
       hasPayment
         ? `4. Upload your signed document along with your ${formattedPayment} payment receipt and submit.`
         : "4. Upload your signed document copy and click Submit.",
+      "",
+      `Direct Portal Link: ${portalUrl}`,
       "",
       "If you have any questions, please message your coordinator directly inside the portal Support tab.",
       "",
@@ -163,7 +175,7 @@ Deno.serve(async (req: Request) => {
                     </div>
 
                     <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:4px;">
-                      Purpose &amp; Coordinator Instructions
+                      Official Case Notice
                     </div>
                     <div style="font-size:14px;color:#334155;white-space:pre-wrap;margin-bottom:${hasPayment ? "14px" : "0"};">
                       ${escapeHtml(safePurpose)}
@@ -172,10 +184,10 @@ Deno.serve(async (req: Request) => {
                     ${
                       hasPayment
                         ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:4px;">
-                             Required Payment Amount
+                             Processing Fee
                            </div>
                            <div style="font-size:15px;font-weight:700;color:#047857;">
-                             ${escapeHtml(formattedPayment)}
+                             Processing Fee: ${escapeHtml(formattedPayment)}
                            </div>`
                         : ""
                     }
@@ -184,7 +196,7 @@ Deno.serve(async (req: Request) => {
               </table>
 
               <p style="margin:0 0 10px 0;font-weight:700;color:#0f172a;">How to complete this request:</p>
-              <ol style="margin:0 0 20px 0;padding-left:20px;color:#334155;">
+              <ol style="margin:0 0 22px 0;padding-left:20px;color:#334155;">
                 <li style="margin-bottom:6px;">Sign in to your DMREC Candidate Portal using your registered email and password.</li>
                 <li style="margin-bottom:6px;">Open the <strong>Action Requests &amp; Receipts</strong> tab.</li>
                 <li style="margin-bottom:6px;">Download the official file, review all terms, and apply your signature.</li>
@@ -194,6 +206,16 @@ Deno.serve(async (req: Request) => {
                     : "Upload your signed document copy and click Submit."
                 }</li>
               </ol>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px 0;">
+                <tr>
+                  <td align="center" style="border-radius:8px;background-color:#10b981;">
+                    <a href="${portalUrl}" target="_blank" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:700;color:#0f172a;text-decoration:none;">
+                      Open Candidate Portal &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
 
               <p style="margin:0;font-size:13px;color:#64748b;">
                 Need assistance? Reply to your coordinator directly through the Coordinator Support tab inside your portal.

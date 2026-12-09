@@ -59,9 +59,9 @@ const MODAL_CONTENT: Record<
     badge: 'KYC Under Review',
     badgeClass: 'bg-emerald-500/15 text-[#10b981] border-emerald-500/35',
     iconBgClass: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
-    title: 'KYC Submission Pending Verification',
+    title: 'KYC Submission — Under Coordinator Review',
     message:
-      'Your KYC details have been submitted and are pending admin verification. You can review or update your KYC profile at any time.',
+      'Your KYC details have been submitted and are under coordinator verification. You can review or update your KYC profile at any time.',
     ctaLabel: 'View KYC Profile →',
     Icon: Clock,
   },

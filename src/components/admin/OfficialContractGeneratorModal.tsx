@@ -135,7 +135,7 @@ Accredited Danish Sponsor: ${employerName} (${sponsorCode})
 DIRECTIVE TO VFS GLOBAL / CONSULAR POST:
 The applicant named herein has completed pre-departure dossier vetting and statutory case order registration. The accredited visa application center is authorized to:
 1. Capture ten-digit biometric fingerprints and high-resolution facial biometrics.
-2. Verify original Nepalese passport against submitted color copies.
+2. Verify original valid passport against submitted color copies.
 3. Securely seal the biometric dossier for priority consular diplomatic courier dispatch to SIRI Copenhagen Central Registry.
 
 APPLICANT MANDATORY CHECKLIST:

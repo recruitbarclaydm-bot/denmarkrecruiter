@@ -7,6 +7,7 @@ import { usePortalStore } from '@/context/PortalStoreContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/context/ToastContext';
 import { Header } from '@/components/shared/Header';
+import { CountrySearchSelect } from '@/components/shared/CountrySearchSelect';
 import { Stepper } from '@/components/portal/Stepper';
 import { DocumentUploadCard } from '@/components/portal/DocumentUploadCard';
 import { ChecklistCard } from '@/components/portal/ChecklistCard';
@@ -20,11 +21,20 @@ import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
 import { generateDocumentPdf } from '@/lib/pdfGenerator';
-import { getSignedDocumentUrl, resolveStorageUrlOrThrow, supabase } from '@/lib/supabase';
-import { compressImageFile } from '@/utils/imageCompression';
+import { resolveStorageUrlOrThrow, supabase } from '@/lib/supabase';
+import { prepareUploadFile } from '@/utils/imageCompression';
 import { COUNTRY_DIAL_CODES } from '@/data/countryDialCodes';
+import {
+  validateEmailWithTypoCheck,
+  normalizeAndValidatePhone,
+  splitPhoneToE164Parts,
+  validatePassportNumber,
+  validatePassportExpiry,
+  formatProcessingFeeBadge,
+} from '@/utils/globalValidation';
 import { CandidateRecord, DocumentRecord, NepalKycDetails } from '@/types';
 import {
+  Home,
   Copy,
   Eye,
   EyeOff,
@@ -72,17 +82,8 @@ const formatToDateInput = (val?: string): string => {
   return '';
 };
 
-const extractPhoneParts = (fullPhone?: string): { dialCode: string; number: string } => {
-  if (!fullPhone) return { dialCode: '+977', number: '' };
-  const clean = fullPhone.trim();
-  for (const c of COUNTRY_DIAL_CODES) {
-    if (clean.startsWith(c.code)) {
-      const rest = clean.slice(c.code.length).replace(/^[- ]+/, '');
-      return { dialCode: c.code, number: rest };
-    }
-  }
-  return { dialCode: '+977', number: clean };
-};
+const extractPhoneParts = (fullPhone?: string): { dialCode: string; number: string } =>
+  splitPhoneToE164Parts(fullPhone);
 
 interface KycFormValues extends NepalKycDetails {
   full_name: string;
@@ -147,7 +148,7 @@ const coreDocumentSlots = [
   },
   {
     id: 'citizenship',
-    name: 'Nepalese Citizenship Certificate (Citizenship / National ID)',
+    name: 'National ID / Citizenship Certificate',
     category: 'Core Citizenship',
     aliases: ['citizenship', 'national id'],
     required: true,
@@ -168,7 +169,7 @@ const coreDocumentSlots = [
   },
   {
     id: 'police',
-    name: 'Nepal Police Clearance Certificate (PCC)',
+    name: 'Police Clearance Certificate (PCC)',
     category: 'Core Police Clearance',
     aliases: ['police', 'clearance certificate', 'pcc'],
     required: true,
@@ -209,6 +210,7 @@ export default function CandidatePortalPage() {
   const [signedFilesMap, setSignedFilesMap] = useState<Record<string, File | null>>({});
   const [receiptFilesMap, setReceiptFilesMap] = useState<Record<string, File | null>>({});
   const [txRefMap, setTxRefMap] = useState<Record<string, string>>({});
+  const [actionErrorsMap, setActionErrorsMap] = useState<Record<string, string>>({});
   const [submittingActionDocId, setSubmittingActionDocId] = useState<string | null>(null);
 
   // UI state
@@ -536,7 +538,12 @@ export default function CandidatePortalPage() {
     setKycFormError('');
     setIsUploadingAvatar(true);
     try {
-      const comp = await compressImageFile(file, { maxWidth: 600, maxHeight: 800, quality: 0.85 });
+      const comp = await prepareUploadFile(file, {
+        maxWidth: 600,
+        maxHeight: 800,
+        quality: 0.85,
+        maxSizeBytes: 10 * 1024 * 1024,
+      });
       await uploadCandidateAvatar(candidate.id, comp.file);
       await refreshAuthUser();
       showToast(comp.wasCompressed ? `Biometric photo updated! (${comp.badgeText})` : 'Biometric photo updated successfully.', 'success');
@@ -632,7 +639,12 @@ export default function CandidatePortalPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const comp = await compressImageFile(file, { maxWidth: 800, maxHeight: 400, quality: 0.9 });
+      const comp = await prepareUploadFile(file, {
+        maxWidth: 800,
+        maxHeight: 400,
+        quality: 0.9,
+        maxSizeBytes: 10 * 1024 * 1024,
+      });
       const reader = new FileReader();
       reader.onload = (ev) => {
         const dataUrl = ev.target?.result as string;
@@ -640,8 +652,8 @@ export default function CandidatePortalPage() {
         showToast('Signature image uploaded and adopted.', 'success');
       };
       reader.readAsDataURL(comp.file);
-    } catch {
-      showToast('Unable to process signature image.', 'error');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to process signature image.', 'error');
     } finally {
       e.target.value = '';
     }
@@ -667,10 +679,15 @@ export default function CandidatePortalPage() {
     setUploadingSlotId(slot.id);
     const existing = candidate.documents.find((d) => matchesSlot(d, slot));
     try {
-      const comp = await compressImageFile(file, { maxWidth: 1800, maxHeight: 2400, quality: 0.82 });
+      const comp = await prepareUploadFile(file, {
+        maxWidth: 1800,
+        maxHeight: 2400,
+        quality: 0.82,
+        maxSizeBytes: 10 * 1024 * 1024,
+      });
       await uploadCoreDocument(candidate.id, slot.name, slot.category, comp.file, existing?.id);
       await refreshAuthUser();
-      showToast(comp.wasCompressed ? `${slot.name} uploaded! (${comp.badgeText})` : `${slot.name} uploaded for caseworker audit.`, 'success');
+      showToast(comp.wasCompressed ? `${slot.name} uploaded! (${comp.badgeText})` : `${slot.name} uploaded for caseworker review.`, 'success');
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to upload document.';
       setSlotUploadError(msg);
@@ -692,11 +709,21 @@ export default function CandidatePortalPage() {
     setKycFormError('');
     const errs: Record<string, string> = {};
     if (!kycForm.full_name.trim()) errs.full_name = 'Full Legal Name is required.';
-    if (!kycForm.email.trim() || !kycForm.email.includes('@')) errs.email = 'Valid email address is required.';
+
+    const emailCheck = validateEmailWithTypoCheck(kycForm.email);
+    if (!emailCheck.valid) {
+      errs.email = emailCheck.error || 'Valid email address is required.';
+    }
+
     if (!kycForm.dob.trim()) errs.dob = 'Date of Birth is required.';
     if (!kycForm.nationality.trim()) errs.nationality = 'Nationality is required.';
-    if (!kycForm.phone_number.trim()) errs.phone_number = 'Mobile phone number is required.';
-    if (!kycForm.address.trim()) errs.address = 'Permanent address is required.';
+
+    const phoneCheck = normalizeAndValidatePhone(kycForm.dial_code, kycForm.phone_number);
+    if (!phoneCheck.valid) {
+      errs.phone_number = phoneCheck.error || 'Valid international phone number is required.';
+    }
+
+    if (!kycForm.address.trim()) errs.address = 'Permanent residential address is required.';
 
     if (Object.keys(errs).length > 0) {
       setKycFieldErrors(errs);
@@ -708,15 +735,14 @@ export default function CandidatePortalPage() {
 
     setKycFieldErrors({});
     setIsSavingBasicDetails(true);
-    const combinedPhone = `${kycForm.dial_code}-${kycForm.phone_number.trim()}`;
     try {
       await updateCandidateKyc(candidate.id, {
         name: kycForm.full_name.trim(),
-        email: kycForm.email.trim(),
+        email: emailCheck.normalized,
         dob: kycForm.dob.trim(),
         nationality: kycForm.nationality.trim(),
         permanentAddress: kycForm.address.trim(),
-        phone: combinedPhone,
+        phone: phoneCheck.e164,
         kycStatus: candidate.passportNumber?.trim() || candidate.kycStatus === 'submitted' ? 'submitted' : 'pending',
         extendedKyc: {
           ...candidate.extendedKyc,
@@ -751,16 +777,35 @@ export default function CandidatePortalPage() {
     setKycFormError('');
     const errs: Record<string, string> = {};
     if (!kycForm.full_name.trim()) errs.full_name = 'Full Legal Name is required.';
-    if (!kycForm.email.trim() || !kycForm.email.includes('@')) errs.email = 'Valid Email ID is required.';
+
+    const emailCheck = validateEmailWithTypoCheck(kycForm.email);
+    if (!emailCheck.valid) {
+      errs.email = emailCheck.error || 'Valid Email ID is required.';
+    }
+
     if (!kycForm.dob.trim()) errs.dob = 'Date of Birth is required.';
     if (!kycForm.nationality.trim()) errs.nationality = 'Nationality is required.';
     if (!kycForm.gender.trim()) errs.gender = 'Please select your gender.';
     if (!kycForm.marital_status.trim()) errs.marital_status = 'Please select your marital status.';
-    if (!kycForm.phone_number.trim()) errs.phone_number = 'Mobile Phone is required.';
-    if (!kycForm.address.trim()) errs.address = 'Permanent Address is required.';
-    if (!kycForm.passport_number.trim()) errs.passport_number = 'Passport Number is required.';
-    if (!kycForm.passport_expiry.trim()) errs.passport_expiry = 'Passport Expiry Date is required.';
-    if (!kycForm.citizenship_number.trim()) errs.citizenship_number = 'Citizenship Number is required.';
+
+    const phoneCheck = normalizeAndValidatePhone(kycForm.dial_code, kycForm.phone_number);
+    if (!phoneCheck.valid) {
+      errs.phone_number = phoneCheck.error || 'Valid international mobile number is required.';
+    }
+
+    if (!kycForm.address.trim()) errs.address = 'Permanent residential address is required.';
+
+    const passportCheck = validatePassportNumber(kycForm.passport_number);
+    if (!passportCheck.valid) {
+      errs.passport_number = passportCheck.error || 'Valid passport number is required.';
+    }
+
+    const expiryCheck = validatePassportExpiry(kycForm.passport_expiry);
+    if (!expiryCheck.valid) {
+      errs.passport_expiry = expiryCheck.error || 'Passport must remain valid for at least 6 months.';
+    }
+
+    if (!kycForm.citizenship_number.trim()) errs.citizenship_number = 'National ID / Citizenship Number is required.';
     if (!kycForm.father_name.trim()) errs.father_name = "Father's Full Name is required.";
     if (!kycForm.mother_name.trim()) errs.mother_name = "Mother's Full Name is required.";
     if (!kycForm.emergency_contact_name.trim()) errs.emergency_contact_name = 'Emergency Contact Name is required.';
@@ -781,18 +826,17 @@ export default function CandidatePortalPage() {
 
     setKycFieldErrors({});
     setIsSavingKyc(true);
-    const combinedPhone = `${kycForm.dial_code}-${kycForm.phone_number.trim()}`;
     const signatureUrl = kycForm.signature_data_url || candidate.signatureDataUrl || '';
 
     try {
       await updateCandidateKyc(candidate.id, {
         name: kycForm.full_name.trim(),
-        email: kycForm.email.trim(),
+        email: emailCheck.normalized,
         dob: kycForm.dob.trim(),
         nationality: kycForm.nationality.trim(),
         permanentAddress: kycForm.address.trim(),
-        phone: combinedPhone,
-        passportNumber: kycForm.passport_number.trim().toUpperCase(),
+        phone: phoneCheck.e164,
+        passportNumber: passportCheck.normalized,
         passportExpiry: kycForm.passport_expiry,
         kycStatus: 'submitted',
         signatureDataUrl: signatureUrl,
@@ -822,7 +866,7 @@ export default function CandidatePortalPage() {
       }
       isKycDraftDirtyRef.current = false;
       lastServerFormJsonRef.current = JSON.stringify(kycForm);
-      showToast('KYC dossier saved & submitted! Status: Under Admin Verification.', 'success');
+      showToast('Submitted — Under Coordinator Review.', 'success');
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to update KYC details.';
       setKycFormError(msg);
@@ -890,12 +934,18 @@ export default function CandidatePortalPage() {
     const receiptFile = receiptFilesMap[doc.id];
     const requiresPayment = Boolean(doc.paymentAmount);
 
+    setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
+
     if (!signedFile) {
-      showToast('Please upload your signed document (Step 2) before submitting.', 'error');
+      const msg = 'Please upload your signed document (Step 2) before submitting.';
+      setActionErrorsMap((prev) => ({ ...prev, [doc.id]: msg }));
+      showToast(msg, 'error');
       return;
     }
     if (requiresPayment && !receiptFile && !doc.receiptStoragePath) {
-      showToast(`Please upload your payment receipt for ${doc.paymentAmount} (Step 3).`, 'error');
+      const msg = `Please upload your payment receipt for ${formatProcessingFeeBadge(doc.paymentAmount, doc.workflowMeta?.numericAmount, doc.workflowMeta?.currency)} (Step 3).`;
+      setActionErrorsMap((prev) => ({ ...prev, [doc.id]: msg }));
+      showToast(msg, 'error');
       return;
     }
 
@@ -910,9 +960,12 @@ export default function CandidatePortalPage() {
       );
       setSignedFilesMap((prev) => ({ ...prev, [doc.id]: null }));
       setReceiptFilesMap((prev) => ({ ...prev, [doc.id]: null }));
-      showToast(`Submitted "${doc.title}" — awaiting coordinator approval.`, 'success');
+      setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
+      showToast(`Submitted "${doc.title}" — Under Coordinator Review.`, 'success');
     } catch (error) {
-      showToast(error instanceof Error ? error.message : 'Unable to submit response.', 'error');
+      const msg = error instanceof Error ? error.message : 'Unable to submit response.';
+      setActionErrorsMap((prev) => ({ ...prev, [doc.id]: msg }));
+      showToast(msg, 'error');
     } finally {
       setSubmittingActionDocId(null);
     }
@@ -1176,7 +1229,7 @@ export default function CandidatePortalPage() {
                   onClick: () => setActiveTab(candidate.passportNumber?.trim() ? 'documents' : 'kyc'),
                 },
                 {
-                  step: '3. Admin Verification',
+                  step: '3. Coordinator Verification',
                   done: isKycVerified,
                   statusText: isKycVerified
                     ? 'Verified & Approved'
@@ -1219,10 +1272,11 @@ export default function CandidatePortalPage() {
         <div className="bg-white dark:bg-slate-900 rounded-xl p-1.5 shadow-sm border border-slate-200 dark:border-slate-800 overflow-x-auto">
           <nav className="flex space-x-1 min-w-max" aria-label="Portal Navigation Tabs">
             {[
-              { id: 'overview', label: '🏠 Overview & Stage', badge: null },
+              { id: 'overview', label: 'Overview & Stage', Icon: Home, badge: null },
               {
                 id: 'actions',
-                label: '📩 Action Requests & Receipts',
+                label: 'Action Requests & Receipts',
+                Icon: Inbox,
                 badge: actionRequiredWorkflowDocs.length > 0 ? `${actionRequiredWorkflowDocs.length} Due` : dispatchedWorkflowDocs.length > 0 ? `${dispatchedWorkflowDocs.length}` : null,
                 badgeColor:
                   actionRequiredWorkflowDocs.length > 0
@@ -1231,7 +1285,8 @@ export default function CandidatePortalPage() {
               },
               {
                 id: 'kyc',
-                label: '🪪 Basic Details & KYC',
+                label: 'Basic Details & KYC',
+                Icon: ShieldCheck,
                 badge:
                   isKycVerified
                     ? 'Verified'
@@ -1249,7 +1304,8 @@ export default function CandidatePortalPage() {
               },
               {
                 id: 'documents',
-                label: '📁 Documents Vault',
+                label: 'Documents Vault',
+                Icon: FolderOpen,
                 badge: `${uploadedCoreDocsCount}/${coreDocumentSlots.length}`,
                 badgeColor:
                   rejectedDocsCount > 0
@@ -1258,18 +1314,21 @@ export default function CandidatePortalPage() {
               },
               {
                 id: 'appointments',
-                label: '📅 Zoom & Appointments',
+                label: 'Zoom & Appointments',
+                Icon: Calendar,
                 badge: 'Stage 4 & 5',
                 badgeColor: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
               },
               {
                 id: 'support',
-                label: '💬 Coordinator Support',
+                label: 'Coordinator Support',
+                Icon: MessageSquare,
                 badge: unreadMessagesCount > 0 ? `${unreadMessagesCount} New` : null,
                 badgeColor: 'bg-red-600 text-white animate-pulse',
               },
             ].map((tab) => {
               const isActive = activeTab === tab.id;
+              const TabIcon = tab.Icon;
               return (
                 <button
                   key={tab.id}
@@ -1280,6 +1339,7 @@ export default function CandidatePortalPage() {
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/60'
                   }`}
                 >
+                  <TabIcon className="w-3.5 h-3.5 shrink-0" />
                   <span>{tab.label}</span>
                   {tab.badge && (
                     <span
@@ -1355,7 +1415,7 @@ export default function CandidatePortalPage() {
                       {candidate.kycStatus === 'rejected'
                         ? 'Action Required: KYC Corrections Requested'
                         : hasKycProfileData
-                        ? 'KYC Submitted — Pending Admin Verification'
+                        ? 'KYC Submitted — Under Coordinator Review'
                         : 'Complete Your KYC Profile'}
                     </h3>
                     <p
@@ -1393,7 +1453,7 @@ export default function CandidatePortalPage() {
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="text-sm font-extrabold text-amber-950 dark:text-amber-200">
-                        📩 Action Required from Your Coordinator ({actionRequiredWorkflowDocs.length})
+                        Action Required from Your Coordinator ({actionRequiredWorkflowDocs.length})
                       </h3>
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-200 uppercase">
                         Action Needed
@@ -1610,8 +1670,9 @@ export default function CandidatePortalPage() {
                   <Inbox className="h-4 w-4" />
                   <span>Coordinator Document &amp; Payment Request Center</span>
                 </div>
-                <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1">
-                  📩 Action Requests &amp; Receipts
+                <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1 flex items-center gap-2">
+                  <Inbox className="w-5 h-5 text-emerald-600 shrink-0" />
+                  <span>Action Requests &amp; Receipts</span>
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Download official coordinator documents, upload your signed copy and required payment receipt, and track approval status.
@@ -1673,12 +1734,12 @@ export default function CandidatePortalPage() {
                             {doc.paymentAmount && (
                               <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                                 <DollarSign className="w-3 h-3" />
-                                <span>Payment Required: {doc.paymentAmount}</span>
+                                <span>{formatProcessingFeeBadge(doc.paymentAmount, doc.workflowMeta?.numericAmount, doc.workflowMeta?.currency)}</span>
                               </span>
                             )}
                           </div>
                           <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                            <strong>Coordinator Purpose / Instructions:</strong> {doc.purpose || doc.body}
+                            <strong>Official Case Notice:</strong> {doc.purpose || doc.body}
                           </p>
                           <div className="text-[11px] text-slate-400 font-mono">
                             Dispatched on {doc.date}
@@ -1689,25 +1750,25 @@ export default function CandidatePortalPage() {
                           {wfStatus === 'approved' && (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                               <CheckCircle2 className="w-4 h-4" />
-                              <span>✅ Approved by Coordinator</span>
+                              <span>Approved by Coordinator</span>
                             </span>
                           )}
                           {wfStatus === 'signed' && (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                               <Clock className="w-4 h-4" />
-                              <span>✅ Submitted — Awaiting Admin Approval</span>
+                              <span>Submitted &mdash; Under Coordinator Review</span>
                             </span>
                           )}
                           {wfStatus === 'rejected' && (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800">
                               <AlertCircle className="w-4 h-4" />
-                              <span>❌ Re-upload Requested</span>
+                              <span>Re-upload Requested</span>
                             </span>
                           )}
                           {wfStatus === 'dispatched' && (
                             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                               <Clock className="w-4 h-4" />
-                              <span>⏳ Action Required</span>
+                              <span>Action Required</span>
                             </span>
                           )}
                         </div>
@@ -1756,19 +1817,40 @@ export default function CandidatePortalPage() {
                                 Step 2 &mdash; Upload Signed Document *
                               </div>
                               <p className="text-[11px] text-slate-500">
-                                Upload your signed scan or PDF (PDF, JPG, PNG up to 10MB).
+                                Upload your signed scan or mobile photo (PDF, JPG, PNG, WebP, HEIC/HEIF up to 10MB).
                               </p>
                               <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-emerald-500 bg-white dark:bg-slate-900 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
-                                <Upload className="w-4 h-4 text-emerald-600" />
+                                <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                                 <span className="truncate">
-                                  {selectedSignedFile ? selectedSignedFile.name : 'Choose Signed File (PDF/JPG/PNG)'}
+                                  {selectedSignedFile ? selectedSignedFile.name : 'Choose Signed File (PDF/JPG/PNG/HEIC)'}
                                 </span>
                                 <input
                                   type="file"
-                                  accept="application/pdf,image/jpeg,image/png"
+                                  accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
                                   className="hidden"
                                   onChange={(e) => {
                                     const file = e.target.files?.[0] || null;
+                                    if (!file) return;
+                                    const maxBytes = 10 * 1024 * 1024;
+                                    const validExt = /\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(file.name);
+                                    const validMime = /^(application\/pdf|image\/(jpeg|jpg|png|webp|heic|heif))$/i.test(file.type);
+                                    if (!validExt && !validMime) {
+                                      setActionErrorsMap((prev) => ({
+                                        ...prev,
+                                        [doc.id]: `Unsupported file format (${file.name}). Please upload PDF, JPG, PNG, WebP, or HEIC/HEIF.`,
+                                      }));
+                                      e.target.value = '';
+                                      return;
+                                    }
+                                    if (file.size > maxBytes) {
+                                      setActionErrorsMap((prev) => ({
+                                        ...prev,
+                                        [doc.id]: `File "${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+                                      }));
+                                      e.target.value = '';
+                                      return;
+                                    }
+                                    setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
                                     setSignedFilesMap((prev) => ({ ...prev, [doc.id]: file }));
                                   }}
                                 />
@@ -1778,23 +1860,44 @@ export default function CandidatePortalPage() {
                             {/* Step 3 — Upload Payment Receipt (when paymentAmount specified) */}
                             {requiresPayment && (
                               <div className="p-4 rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20 space-y-2.5">
-                                <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2 flex-wrap">
                                   <span>Step 3 &mdash; Upload Payment Receipt *</span>
                                   <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200">
-                                    {doc.paymentAmount}
+                                    {formatProcessingFeeBadge(doc.paymentAmount, doc.workflowMeta?.numericAmount, doc.workflowMeta?.currency)}
                                   </span>
                                 </div>
                                 <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 border-dashed border-amber-300 dark:border-amber-700 hover:border-emerald-500 bg-white dark:bg-slate-900 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
-                                  <Receipt className="w-4 h-4 text-amber-600" />
+                                  <Receipt className="w-4 h-4 text-amber-600 shrink-0" />
                                   <span className="truncate">
-                                    {selectedReceiptFile ? selectedReceiptFile.name : 'Choose Payment Receipt (PDF/JPG/PNG)'}
+                                    {selectedReceiptFile ? selectedReceiptFile.name : 'Choose Payment Receipt (PDF/JPG/PNG/HEIC)'}
                                   </span>
                                   <input
                                     type="file"
-                                    accept="application/pdf,image/jpeg,image/png"
+                                    accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
                                     className="hidden"
                                     onChange={(e) => {
                                       const file = e.target.files?.[0] || null;
+                                      if (!file) return;
+                                      const maxBytes = 10 * 1024 * 1024;
+                                      const validExt = /\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(file.name);
+                                      const validMime = /^(application\/pdf|image\/(jpeg|jpg|png|webp|heic|heif))$/i.test(file.type);
+                                      if (!validExt && !validMime) {
+                                        setActionErrorsMap((prev) => ({
+                                          ...prev,
+                                          [doc.id]: `Unsupported receipt format (${file.name}). Please upload PDF, JPG, PNG, WebP, or HEIC/HEIF.`,
+                                        }));
+                                        e.target.value = '';
+                                        return;
+                                      }
+                                      if (file.size > maxBytes) {
+                                        setActionErrorsMap((prev) => ({
+                                          ...prev,
+                                          [doc.id]: `Receipt "${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+                                        }));
+                                        e.target.value = '';
+                                        return;
+                                      }
+                                      setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
                                       setReceiptFilesMap((prev) => ({ ...prev, [doc.id]: file }));
                                     }}
                                   />
@@ -1809,6 +1912,13 @@ export default function CandidatePortalPage() {
                               </div>
                             )}
                           </div>
+
+                          {actionErrorsMap[doc.id] && (
+                            <div className="p-3 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                              <span>{actionErrorsMap[doc.id]}</span>
+                            </div>
+                          )}
 
                           {/* Step 4 — Submit Button */}
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -1828,7 +1938,7 @@ export default function CandidatePortalPage() {
                               )}
                               <span>
                                 {isSubmittingThis
-                                  ? 'Uploading & Submitting...'
+                                  ? 'Submitting...'
                                   : requiresPayment
                                   ? 'Submit Signed Doc & Payment Receipt'
                                   : 'Submit Signed Document'}
@@ -1840,11 +1950,11 @@ export default function CandidatePortalPage() {
                         <div className="p-4 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="text-xs text-emerald-900 dark:text-emerald-200 space-y-1">
                             <div className="font-bold flex items-center gap-1.5">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                               <span>
                                 {wfStatus === 'approved'
                                   ? 'Approved & Verified by Coordinator Desk'
-                                  : '✅ Submitted — Awaiting Admin Approval'}
+                                  : 'Submitted — Under Coordinator Review'}
                               </span>
                             </div>
                             {doc.transactionRef && (
@@ -1900,7 +2010,7 @@ export default function CandidatePortalPage() {
                 <div>
                   <div className="flex items-center gap-2 text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
                     <ShieldCheck className="h-4 w-4" />
-                    <span>Statutory Nepal KYC &amp; Identity Ledger</span>
+                    <span>International Applicant KYC &amp; Identity Ledger</span>
                   </div>
                   <h2 className="text-lg font-extrabold text-slate-900 dark:text-slate-100 mt-1">
                     {isKycVerified ? 'Verified Candidate Profile & KYC Dossier' : 'Edit Basic Details & Complete KYC'}
@@ -1991,7 +2101,7 @@ export default function CandidatePortalPage() {
                       )}
                     </h3>
                     <p className="text-xs text-slate-500 mt-1 max-w-md leading-relaxed">
-                      High-resolution passport-style photo. White background preferred. Supported formats: JPG, PNG, WebP up to 10MB.
+                      High-resolution passport-style photo. White background preferred. Supported formats: JPG, PNG, WebP, HEIC/HEIF up to 10MB.
                     </p>
                   </div>
                 </div>
@@ -2008,7 +2118,7 @@ export default function CandidatePortalPage() {
                       ? 'Verified & Locked'
                       : isUploadingAvatar
                       ? 'Optimizing & Uploading...'
-                      : '📷 Upload / Change Profile Photo'}
+                      : 'Upload / Change Profile Photo'}
                   </span>
                 </button>
               </div>
@@ -2090,21 +2200,30 @@ export default function CandidatePortalPage() {
                       {kycFieldErrors.dob && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.dob}</span>}
                     </label>
 
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      Nationality *
-                      <input
-                        type="text"
-                        required
-                        disabled={isKycVerified}
+                    <div className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <span className="block mb-1">Nationality *</span>
+                      <CountrySearchSelect
                         value={kycForm.nationality}
-                        onChange={(e) => {
-                          setKycForm({ ...kycForm, nationality: e.target.value });
+                        mode="nationality"
+                        disabled={isKycVerified}
+                        onChange={(val, item) => {
+                          setKycForm((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  nationality: val,
+                                  dial_code:
+                                    item && !prev.phone_number.trim() ? item.code : prev.dial_code,
+                                }
+                              : null
+                          );
                           if (kycFieldErrors.nationality) setKycFieldErrors((p) => ({ ...p, nationality: '' }));
                         }}
-                        className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                       />
-                      {kycFieldErrors.nationality && <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.nationality}</span>}
-                    </label>
+                      {kycFieldErrors.nationality && (
+                        <span className="text-[11px] text-red-500 mt-1 block">{kycFieldErrors.nationality}</span>
+                      )}
+                    </div>
 
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                       Gender *
@@ -2183,7 +2302,7 @@ export default function CandidatePortalPage() {
                     </div>
 
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 sm:col-span-2 lg:col-span-3">
-                      Permanent Address in Nepal *
+                      Permanent Residential Address *
                       <input
                         type="text"
                         required
@@ -2251,14 +2370,14 @@ export default function CandidatePortalPage() {
                     <input
                       type="text"
                       disabled={isKycVerified}
-                      placeholder="e.g. Kathmandu"
+                      placeholder="e.g. Issuing City / Authority"
                       value={kycForm.passport_issue_place}
                       onChange={(e) => setKycForm({ ...kycForm, passport_issue_place: e.target.value })}
                       className="mt-1 w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 disabled:opacity-60"
                     />
                   </label>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Citizenship Number *
+                    National ID / Citizenship Number *
                     <input
                       type="text"
                       required
@@ -2600,7 +2719,7 @@ export default function CandidatePortalPage() {
                       <span>6. Required KYC &amp; Identity Document Uploads</span>
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Upload your Passport scan, Citizenship certificate, CV, and supporting documents directly (PDF, JPG, PNG, WebP up to 15MB).
+                      Upload your Passport scan, Citizenship/National ID, CV, and supporting documents directly (PDF, JPG, PNG, WebP, HEIC/HEIF up to 10MB).
                     </p>
                   </div>
                   <button
@@ -2699,7 +2818,7 @@ export default function CandidatePortalPage() {
                       ? 'Verified & Locked'
                       : isSavingKyc
                       ? 'Saving Information...'
-                      : '💾 Save & Submit Complete KYC Dossier'}
+                      : 'Save & Submit Complete KYC Dossier'}
                   </span>
                 </button>
               </div>
@@ -2880,10 +2999,10 @@ export default function CandidatePortalPage() {
                               : isUploading
                               ? 'Uploading...'
                               : isRejected
-                              ? '🔄 Re-upload Corrected File'
+                              ? 'Re-upload Corrected File'
                               : hasBinary
-                              ? '🔄 Replace File'
-                              : '📤 Upload File'}
+                              ? 'Replace File'
+                              : 'Upload File'}
                           </span>
                         </button>
                       </div>
@@ -3139,7 +3258,7 @@ export default function CandidatePortalPage() {
       <input
         ref={avatarFileRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
         className="hidden"
         onChange={handleAvatarFileChange}
       />
@@ -3148,7 +3267,7 @@ export default function CandidatePortalPage() {
       <input
         ref={slotFileInputRef}
         type="file"
-        accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
+        accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
         className="hidden"
         onChange={handleSlotFileChange}
       />
