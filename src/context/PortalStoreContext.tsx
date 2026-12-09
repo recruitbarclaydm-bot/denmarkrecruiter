@@ -74,12 +74,16 @@ interface PortalStoreContextType {
     approved: boolean,
     rejectionReason?: string,
     actor?: string
-  ) => Promise<void>;
+  ) => Promise<{ emailPromise?: Promise<{ emailSent: boolean; emailError?: string }> }>;
   selectCandidate: (id: string) => void;
   deleteCandidatePermanently: (candidateId: string) => Promise<void>;
   approveAccount: (candidateId: string, sponsorCode?: string, caseOrderId?: string, actor?: string) => void;
   rejectAccount: (candidateId: string, reason: string, actor?: string) => void;
-  verifyDocument: (candidateId: string, docId: string, actor?: string) => void;
+  verifyDocument: (
+    candidateId: string,
+    docId: string,
+    actor?: string
+  ) => Promise<{ emailSent: boolean; emailError?: string }>;
   rejectDocument: (candidateId: string, docId: string, reason: string, actor?: string) => void;
   reuploadDocument: (
     candidateId: string,
@@ -1464,6 +1468,53 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     await refreshStore();
   };
 
+  const sendDocumentApprovedEmail = async (
+    candidate: CandidateRecord,
+    documentTitle: string,
+    opts?: {
+      hasPaymentReceipt?: boolean;
+      paymentAmount?: number;
+      currency?: string;
+    }
+  ): Promise<{ emailSent: boolean; emailError?: string }> => {
+    try {
+      const video = candidate.processMeta?.videoInterview;
+      const { data: emailRes, error: emailError } = await supabase.functions.invoke(
+        'notify-document-dispatch',
+        {
+          body: {
+            eventType: 'approved',
+            candidateId: candidate.id,
+            candidateName: candidate.name,
+            fullName: candidate.name,
+            candidateEmail: candidate.email,
+            documentTitle,
+            hasPaymentReceipt: Boolean(opts?.hasPaymentReceipt),
+            paymentAmount: opts?.paymentAmount ?? 0,
+            currency: opts?.currency || 'EUR',
+            zoomDateTime: video?.scheduledAt || '',
+            zoomMeetingId: video?.meetingId || '',
+            zoomPasscode: video?.passcode || '',
+            zoomLink: video?.meetingUrl || '',
+          },
+        }
+      );
+
+      if (emailError || !emailRes?.sent) {
+        return {
+          emailSent: false,
+          emailError: emailError?.message || emailRes?.error || 'Email service unavailable',
+        };
+      }
+      return { emailSent: true };
+    } catch (err) {
+      return {
+        emailSent: false,
+        emailError: err instanceof Error ? err.message : 'Email service unreachable',
+      };
+    }
+  };
+
   const reviewDispatchedDocument = async (
     candidateId: string,
     docId: string,
@@ -1530,6 +1581,16 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (notifErr) throw notifErr;
     if (auditErr) throw auditErr;
     await refreshStore();
+
+    const emailPromise = approved
+      ? sendDocumentApprovedEmail(candidate, targetDoc.title, {
+          hasPaymentReceipt: Boolean(targetDoc.receiptStoragePath || targetDoc.paymentAmount),
+          paymentAmount: targetDoc.workflowMeta?.numericAmount || 0,
+          currency: targetDoc.workflowMeta?.currency || 'EUR',
+        })
+      : undefined;
+
+    return { emailPromise };
   };
 
   // Account Approval for Registration
@@ -1677,10 +1738,12 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     candidateId: string,
     docId: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ) => {
+  ): Promise<{ emailSent: boolean; emailError?: string }> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    let verifiedDocTitle = 'Document';
+
     const updated = candidates.map((c) => {
       if (c.id === candidateId) {
-        let verifiedDocTitle = 'Document';
         const updatedDocs = c.documents.map((d) => {
           if (d.id === docId) {
             verifiedDocTitle = d.title || d.name || 'Document';
@@ -1715,6 +1778,11 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return c;
     });
     saveToStorage(updated);
+
+    if (targetCandidate) {
+      return sendDocumentApprovedEmail(targetCandidate, verifiedDocTitle);
+    }
+    return Promise.resolve({ emailSent: false, emailError: 'Candidate profile not loaded.' });
   };
 
   const rejectDocument = (

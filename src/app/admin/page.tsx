@@ -447,8 +447,19 @@ export default function AdminPage() {
 
   const handleVerifyDocument = () => {
     if (!activeDoc) return;
-    verifyDocument(activeCandidate.id, activeDoc.id, user.name);
-    showToast(`Document "${activeDoc.title}" marked as Verified.`, 'success');
+    const docTitle = activeDoc.title;
+    const emailPromise = verifyDocument(activeCandidate.id, activeDoc.id, user.name);
+    showToast(`Document "${docTitle}" marked as Verified.`, 'success');
+    void emailPromise.then((res) => {
+      if (res.emailSent) {
+        showToast(`Document "${docTitle}" approved & notification email sent.`, 'success');
+      } else {
+        showToast(
+          `Document "${docTitle}" verified, but email notice failed (${res.emailError || 'email unavailable'}).`,
+          'warning'
+        );
+      }
+    });
   };
 
   const handleRejectDocumentSubmit = () => {
@@ -2586,8 +2597,19 @@ Please log in to complete your KYC declaration and review official documents.`;
         document={activeDoc}
         candidate={activeCandidate}
         onVerify={(docId) => {
-          verifyDocument(activeCandidate.id, docId, user.name);
-          showToast(`Document "${activeDoc?.title || ''}" marked as Verified.`, 'success');
+          const docTitle = activeCandidate.documents.find((d) => d.id === docId)?.title || activeDoc?.title || 'Document';
+          const emailPromise = verifyDocument(activeCandidate.id, docId, user.name);
+          showToast(`Document "${docTitle}" marked as Verified.`, 'success');
+          void emailPromise.then((res) => {
+            if (res.emailSent) {
+              showToast(`Document "${docTitle}" approved & notification email sent.`, 'success');
+            } else {
+              showToast(
+                `Document "${docTitle}" verified, but email notice failed (${res.emailError || 'email unavailable'}).`,
+                'warning'
+              );
+            }
+          });
         }}
         onReject={(docId, reason) => {
           rejectDocument(activeCandidate.id, docId, reason, user.name);

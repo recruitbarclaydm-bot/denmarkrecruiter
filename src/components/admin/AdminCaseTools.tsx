@@ -246,11 +246,29 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
     if (opened) opened.location.href = url;
   };
 
-  const handleApproveDispatched = (doc: DocumentRecord) =>
-    runAction(
-      () => reviewDispatchedDocument(candidate.id, doc.id, true, '', actor),
-      `Approved "${doc.title}" & notified candidate.`
-    );
+  const handleApproveDispatched = async (doc: DocumentRecord) => {
+    setIsWorking(true);
+    try {
+      const { emailPromise } = await reviewDispatchedDocument(candidate.id, doc.id, true, '', actor);
+      showToast(`Approved "${doc.title}" — sending notification email...`, 'success');
+      if (emailPromise) {
+        void emailPromise.then((res) => {
+          if (res.emailSent) {
+            showToast(`Document "${doc.title}" approved & notification email sent.`, 'success');
+          } else {
+            showToast(
+              `Approved "${doc.title}", but notification email failed (${res.emailError || 'email unavailable'}).`,
+              'warning'
+            );
+          }
+        });
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to save this update.', 'error');
+    } finally {
+      setIsWorking(false);
+    }
+  };
 
   const handleConfirmRejectDispatched = (doc: DocumentRecord) => {
     if (!rejectReasonText.trim()) {

@@ -22,6 +22,31 @@ const escapeHtml = (value: string): string =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+const formatZoomScheduleCet = (rawDateTime: string): string => {
+  const trimmed = rawDateTime.trim();
+  if (!trimmed) return "";
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) {
+    return `${trimmed} (CET / Europe/Copenhagen)`;
+  }
+  try {
+    const formatted = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Copenhagen",
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZoneName: "short",
+    }).format(parsed);
+    return `${formatted} (Europe/Copenhagen)`;
+  } catch {
+    return `${trimmed} (CET / Europe/Copenhagen)`;
+  }
+};
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { status: 200, headers: corsHeaders });
@@ -45,15 +70,26 @@ Deno.serve(async (req: Request) => {
     }
 
     const payload = await req.json();
+    const rawEventType = String(payload?.eventType || payload?.type || "dispatched").trim().toLowerCase();
+    const eventType = rawEventType === "approved" ? "approved" : "dispatched";
 
     // Support both direct client invoke payload AND Supabase Database Webhook payload ({ record })
-    let candidateId = String(payload?.candidateId || payload?.record?.candidate_id || "").trim();
-    let candidateName = String(payload?.candidateName || "").trim();
-    let candidateEmail = String(payload?.candidateEmail || "").trim().toLowerCase();
-    let documentTitle = String(payload?.documentTitle || payload?.record?.name || "").trim();
+    const candidateId = String(payload?.candidateId || payload?.record?.candidate_id || "").trim();
+    let candidateName = String(payload?.candidateName || payload?.fullName || "").trim();
+    let candidateEmail = String(payload?.candidateEmail || payload?.email || "").trim().toLowerCase();
+    const documentTitle = String(payload?.documentTitle || payload?.record?.name || "").trim();
     let purpose = String(payload?.purpose || "").trim();
     let currency = String(payload?.currency || "EUR").trim().toUpperCase();
     let numericAmount = Number(payload?.paymentAmount ?? 0);
+    const hasPaymentReceipt = Boolean(payload?.hasPaymentReceipt);
+
+    let zoomDateTime = String(payload?.zoomDateTime || payload?.zoom_date_time || "").trim();
+    if (!zoomDateTime && (payload?.zoom_date || payload?.zoom_time)) {
+      zoomDateTime = `${String(payload?.zoom_date || "").trim()} ${String(payload?.zoom_time || "").trim()}`.trim();
+    }
+    let zoomMeetingId = String(payload?.zoomMeetingId || payload?.zoom_meeting_id || "").trim();
+    let zoomPasscode = String(payload?.zoomPasscode || payload?.zoom_passcode || "").trim();
+    let zoomLink = String(payload?.zoomLink || payload?.zoom_link || "").trim();
 
     // If invoked via DB webhook on dossier_documents, extract workflow metadata from signature_data
     if (payload?.record?.signature_data && (!purpose || !numericAmount)) {
@@ -67,20 +103,34 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    // Look up candidate name/email from public.candidates if missing in payload
-    if ((!candidateEmail || !candidateName) && candidateId) {
+    // Look up candidate name/email/Zoom schedule from public.candidates if missing in payload
+    if ((!candidateEmail || !candidateName || (eventType === "approved" && !zoomDateTime && !zoomLink)) && candidateId) {
       const supabaseUrl = Deno.env.get("SUPABASE_URL");
       const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
       if (supabaseUrl && serviceRoleKey) {
         const adminClient = createClient(supabaseUrl, serviceRoleKey);
         const { data: candidateRow } = await adminClient
           .from("candidates")
-          .select("full_name, email")
+          .select("full_name, email, kyc_note")
           .eq("id", candidateId)
           .maybeSingle();
         if (candidateRow) {
           if (!candidateName && candidateRow.full_name) candidateName = String(candidateRow.full_name).trim();
           if (!candidateEmail && candidateRow.email) candidateEmail = String(candidateRow.email).trim().toLowerCase();
+          if (eventType === "approved" && candidateRow.kyc_note) {
+            try {
+              const parsedNote = JSON.parse(String(candidateRow.kyc_note));
+              const video = parsedNote?.processMeta?.videoInterview;
+              if (video && typeof video === "object") {
+                if (!zoomDateTime && video.scheduledAt) zoomDateTime = String(video.scheduledAt).trim();
+                if (!zoomMeetingId && video.meetingId) zoomMeetingId = String(video.meetingId).trim();
+                if (!zoomPasscode && video.passcode) zoomPasscode = String(video.passcode).trim();
+                if (!zoomLink && video.meetingUrl) zoomLink = String(video.meetingUrl).trim();
+              }
+            } catch {
+              // Ignore non-JSON kyc_note
+            }
+          }
         }
       }
     }
@@ -106,59 +156,165 @@ Deno.serve(async (req: Request) => {
         : `${currency.toUpperCase()} ${amountFormatted}`
       : "";
     const portalUrl = "https://dmrec.in.net/portal";
+    const safeZoomUrl = /^https?:\/\//i.test(zoomLink) ? zoomLink : "";
+    const hasZoomSchedule = Boolean(zoomDateTime || zoomMeetingId || zoomPasscode || safeZoomUrl);
+    const formattedZoomDateCet = zoomDateTime ? formatZoomScheduleCet(zoomDateTime) : "";
 
-    const subject = `New Document Ready in Your DMREC Portal: ${documentTitle}`;
+    const subject =
+      eventType === "approved"
+        ? `Document Verified & Approved — Next Step: Zoom Verification (${documentTitle})`
+        : `New Document Ready in Your DMREC Portal: ${documentTitle}`;
 
-    const textLines = [
-      `Dear ${safeCandidateName},`,
-      "",
-      `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
-      "",
-      `Document Title: ${documentTitle}`,
-      `Official Case Notice: ${safePurpose}`,
-      ...(hasPayment ? [`Processing Fee: ${formattedPayment}`] : []),
-      "",
-      "How to complete this request:",
-      `1. Open your DMREC Candidate Portal (${portalUrl}) and sign in with your registered email and password.`,
-      '2. Go to the "Action Requests & Receipts" tab.',
-      "3. Download the official document, review all details, and complete your signature.",
-      hasPayment
-        ? `4. Upload your signed document along with your ${formattedPayment} payment receipt and submit.`
-        : "4. Upload your signed document copy and click Submit.",
-      "",
-      `Direct Portal Link: ${portalUrl}`,
-      "",
-      "If you have any questions, please message your coordinator directly inside the portal Support tab.",
-      "",
-      "Best regards,",
-      senderName,
-      "Denmark Seasonal Recruitment Schemes",
-    ];
+    const textLines =
+      eventType === "approved"
+        ? [
+            `Dear ${safeCandidateName},`,
+            "",
+            `Your submitted document "${documentTitle}"${hasPaymentReceipt || hasPayment ? " and payment receipt" : ""} have been officially verified and approved by the Coordinator Desk.`,
+            "",
+            "NEXT STEP: JOIN SCHEDULED ZOOM VERIFICATION & CONTINUE VISA PROCESS",
+            ...(hasZoomSchedule
+              ? [
+                  ...(formattedZoomDateCet ? [`Scheduled Time (CET / Europe/Copenhagen): ${formattedZoomDateCet}`] : []),
+                  ...(zoomMeetingId ? [`Zoom Meeting ID: ${zoomMeetingId}`] : []),
+                  ...(zoomPasscode ? [`Passcode: ${zoomPasscode}`] : []),
+                  ...(safeZoomUrl ? [`Join Zoom Verification: ${safeZoomUrl}`] : []),
+                ]
+              : [
+                  "Kindly join your next scheduled Zoom verification session (check your Candidate Portal for your assigned schedule and Meeting ID) to continue your visa processing ahead.",
+                ]),
+            "",
+            `Candidate Portal: ${portalUrl}`,
+            "",
+            "Please keep your original passport ready before joining your Zoom verification call.",
+            "",
+            "Best regards,",
+            senderName,
+            "Denmark Seasonal Recruitment Schemes",
+          ]
+        : [
+            `Dear ${safeCandidateName},`,
+            "",
+            `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
+            "",
+            `Document Title: ${documentTitle}`,
+            `Official Case Notice: ${safePurpose}`,
+            ...(hasPayment ? [`Processing Fee: ${formattedPayment}`] : []),
+            "",
+            "How to complete this request:",
+            `1. Open your DMREC Candidate Portal (${portalUrl}) and sign in with your registered email and password.`,
+            '2. Go to the "Action Requests & Receipts" tab.',
+            "3. Download the official document, review all details, and complete your signature.",
+            hasPayment
+              ? `4. Upload your signed document along with your ${formattedPayment} payment receipt and submit.`
+              : "4. Upload your signed document copy and click Submit.",
+            "",
+            `Direct Portal Link: ${portalUrl}`,
+            "",
+            "If you have any questions, please message your coordinator directly inside the portal Support tab.",
+            "",
+            "Best regards,",
+            senderName,
+            "Denmark Seasonal Recruitment Schemes",
+          ];
 
-    const htmlBody = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${escapeHtml(subject)}</title>
-</head>
-<body style="margin:0;padding:0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
-    <tr>
-      <td align="center">
-        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-          <tr>
-            <td style="background-color:#0f172a;padding:20px 28px;border-bottom:3px solid #10b981;">
-              <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#10b981;">
-                DMREC Candidate Portal
-              </div>
-              <div style="font-size:18px;font-weight:700;color:#ffffff;margin-top:4px;">
-                Document &amp; Action Request Ready
-              </div>
-            </td>
-          </tr>
-          <tr>
-            <td style="padding:28px;font-size:14px;line-height:1.6;color:#334155;">
+    const headerSubtitle =
+      eventType === "approved"
+        ? "Document Verified &amp; Approved"
+        : "Document &amp; Action Request Ready";
+
+    const approvedBodyHtml = `
+              <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
+              <p style="margin:0 0 18px 0;">
+                Your submitted document <strong>${escapeHtml(documentTitle)}</strong>${hasPaymentReceipt || hasPayment ? " and payment receipt" : ""} have been officially <strong>verified and approved</strong> by the Coordinator Desk.
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;margin-bottom:20px;">
+                <tr>
+                  <td style="padding:16px 18px;">
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#047857;margin-bottom:6px;">
+                      Verification Status
+                    </div>
+                    <div style="font-size:15px;font-weight:700;color:#065f46;margin-bottom:4px;">
+                      Approved &amp; Verified: ${escapeHtml(documentTitle)}
+                    </div>
+                    ${
+                      hasPaymentReceipt || hasPayment
+                        ? `<div style="font-size:13px;color:#047857;">
+                             Payment receipt clearance confirmed${formattedPayment ? ` (${escapeHtml(formattedPayment)})` : ""}.
+                           </div>`
+                        : ""
+                    }
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:22px;">
+                <tr>
+                  <td style="padding:18px;">
+                    <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#0f172a;margin-bottom:8px;">
+                      Next Step: Join Scheduled Zoom Verification &amp; Continue Visa Process
+                    </div>
+                    ${
+                      hasZoomSchedule
+                        ? `
+                          <p style="margin:0 0 12px 0;font-size:13px;color:#334155;">
+                            Your Zoom biometric &amp; dossier verification session details are shown below (times shown in <strong>CET / Europe/Copenhagen</strong>):
+                          </p>
+                          ${
+                            formattedZoomDateCet
+                              ? `<div style="font-size:13px;color:#0f172a;margin-bottom:6px;"><strong>Date &amp; Time:</strong> ${escapeHtml(formattedZoomDateCet)}</div>`
+                              : ""
+                          }
+                          ${
+                            zoomMeetingId
+                              ? `<div style="font-size:13px;color:#0f172a;margin-bottom:6px;"><strong>Zoom Meeting ID:</strong> <span style="font-family:monospace;">${escapeHtml(zoomMeetingId)}</span></div>`
+                              : ""
+                          }
+                          ${
+                            zoomPasscode
+                              ? `<div style="font-size:13px;color:#0f172a;margin-bottom:12px;"><strong>Passcode:</strong> <span style="font-family:monospace;">${escapeHtml(zoomPasscode)}</span></div>`
+                              : ""
+                          }
+                          ${
+                            safeZoomUrl
+                              ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin-top:8px;">
+                                   <tr>
+                                     <td align="center" style="border-radius:8px;background-color:#0f172a;">
+                                       <a href="${escapeHtml(safeZoomUrl)}" target="_blank" style="display:inline-block;padding:10px 18px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;">
+                                         Join Zoom Verification &rarr;
+                                       </a>
+                                     </td>
+                                   </tr>
+                                 </table>`
+                              : ""
+                          }
+                        `
+                        : `
+                          <p style="margin:0;font-size:14px;color:#334155;line-height:1.6;">
+                            Kindly join your next scheduled Zoom verification session (check your Candidate Portal for your assigned schedule and Meeting ID) to continue your visa processing ahead.
+                          </p>
+                        `
+                    }
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px 0;">
+                <tr>
+                  <td align="center" style="border-radius:8px;background-color:#10b981;">
+                    <a href="${portalUrl}" target="_blank" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:700;color:#0f172a;text-decoration:none;">
+                      Open Candidate Portal &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;font-size:13px;color:#64748b;">
+                Please keep your original passport ready before joining your verification call. For questions, message your coordinator inside the portal Support tab.
+              </p>`;
+
+    const dispatchedBodyHtml = `
               <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
               <p style="margin:0 0 18px 0;">
                 Your recruitment coordinator has placed a new official document in your DMREC Candidate Portal for your review and submission.
@@ -219,7 +375,33 @@ Deno.serve(async (req: Request) => {
 
               <p style="margin:0;font-size:13px;color:#64748b;">
                 Need assistance? Reply to your coordinator directly through the Coordinator Support tab inside your portal.
-              </p>
+              </p>`;
+
+    const htmlBody = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f6f8;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="background-color:#0f172a;padding:20px 28px;border-bottom:3px solid #10b981;">
+              <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#10b981;">
+                DMREC Candidate Portal
+              </div>
+              <div style="font-size:18px;font-weight:700;color:#ffffff;margin-top:4px;">
+                ${headerSubtitle}
+              </div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;font-size:14px;line-height:1.6;color:#334155;">
+              ${eventType === "approved" ? approvedBodyHtml : dispatchedBodyHtml}
             </td>
           </tr>
           <tr>
