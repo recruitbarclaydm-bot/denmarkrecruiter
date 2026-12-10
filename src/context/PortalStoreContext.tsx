@@ -76,6 +76,7 @@ interface PortalStoreContextType {
     rejectionReason?: string,
     actor?: string
   ) => Promise<{ emailPromise?: Promise<{ emailSent: boolean; emailError?: string }> }>;
+  deleteDispatchedDocument: (documentId: string, actor?: string) => Promise<void>;
   selectCandidate: (id: string) => void;
   deleteCandidatePermanently: (candidateId: string) => Promise<void>;
   approveAccount: (candidateId: string, sponsorCode?: string, caseOrderId?: string, actor?: string) => void;
@@ -1695,6 +1696,88 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return { emailPromise };
   };
 
+  const deleteDispatchedDocument = async (
+    documentId: string,
+    actor = 'Coordinator Desk'
+  ) => {
+    let targetCandidateId: string | undefined;
+    let targetDoc: DocumentRecord | undefined;
+
+    for (const c of candidatesRef.current) {
+      const found = c.documents.find((d) => d.id === documentId);
+      if (found) {
+        targetCandidateId = c.id;
+        targetDoc = found;
+        break;
+      }
+    }
+
+    const storagePaths = new Set<string>();
+    if (targetDoc) {
+      if (targetDoc.storagePath) storagePaths.add(targetDoc.storagePath);
+      targetDoc.officialFiles?.forEach((f) => {
+        if (f.storagePath) storagePaths.add(f.storagePath);
+      });
+      if (targetDoc.signedStoragePath) storagePaths.add(targetDoc.signedStoragePath);
+      targetDoc.signedFiles?.forEach((f) => {
+        if (f.storagePath) storagePaths.add(f.storagePath);
+      });
+      if (targetDoc.receiptStoragePath) storagePaths.add(targetDoc.receiptStoragePath);
+    } else {
+      const { data: row } = await supabase
+        .from('dossier_documents')
+        .select('id, candidate_id, name, storage_path, signature_data')
+        .eq('id', documentId)
+        .maybeSingle();
+      if (row) {
+        targetCandidateId = String(row.candidate_id || '');
+        if (row.storage_path) storagePaths.add(String(row.storage_path));
+        if (typeof row.signature_data === 'string' && row.signature_data) {
+          try {
+            const wf = JSON.parse(row.signature_data) as Partial<DispatchedWorkflowMeta>;
+            wf.officialFiles?.forEach((f) => {
+              if (f.storagePath) storagePaths.add(f.storagePath);
+            });
+            if (wf.signedStoragePath) storagePaths.add(wf.signedStoragePath);
+            wf.signedFiles?.forEach((f) => {
+              if (f.storagePath) storagePaths.add(f.storagePath);
+            });
+            if (wf.receiptStoragePath) storagePaths.add(wf.receiptStoragePath);
+          } catch {
+            // Ignore non-JSON signature_data
+          }
+        }
+      }
+    }
+
+    const pathsList = Array.from(storagePaths).filter(Boolean);
+    if (pathsList.length > 0) {
+      const { error: removeStorageErr } = await supabase.storage
+        .from('dossier-documents')
+        .remove(pathsList);
+      if (removeStorageErr) {
+        console.warn('Non-fatal storage cleanup error during dispatch delete:', removeStorageErr.message);
+      }
+    }
+
+    const { error: deleteErr } = await supabase
+      .from('dossier_documents')
+      .delete()
+      .eq('id', documentId);
+    if (deleteErr) throw deleteErr;
+
+    if (targetCandidateId) {
+      await supabase.from('audit_logs').insert({
+        candidate_id: targetCandidateId,
+        actor,
+        action: `Deleted / Revoked Dispatched Document: ${targetDoc?.title || documentId}`,
+        details: `Coordinator removed dispatched document and ${pathsList.length} attached storage file(s).`,
+      });
+    }
+
+    await refreshStore();
+  };
+
   // Account Approval for Registration
   const approveAccount = (
     candidateId: string,
@@ -2765,6 +2848,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         dispatchWorkflowDocument,
         submitDispatchedDocResponse,
         reviewDispatchedDocument,
+        deleteDispatchedDocument,
         selectCandidate,
         deleteCandidatePermanently,
         approveAccount,

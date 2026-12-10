@@ -26,6 +26,7 @@ import {
   Clock,
   Receipt,
   FileCheck,
+  Trash2,
 } from 'lucide-react';
 import { OfficialContractGeneratorModal } from './OfficialContractGeneratorModal';
 
@@ -106,6 +107,7 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
 }) => {
   const {
     reviewDispatchedDocument,
+    deleteDispatchedDocument,
     updateCandidateProcessMeta,
     sendCandidateNotification,
     adminCrmMetadata,
@@ -116,9 +118,10 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
   } = usePortalStore();
   const { showToast } = useToast();
 
-  // Rejection state for Dispatched Docs & Payments
+  // Rejection & deletion state for Dispatched Docs & Payments
   const [rejectingDocId, setRejectingDocId] = useState<string | null>(null);
   const [rejectReasonText, setRejectReasonText] = useState<string>(DISPATCH_REJECTION_CHIPS[0]);
+  const [deletingDocId, setDeletingDocId] = useState<string | null>(null);
 
   // Stage 4 Zoom Scheduler
   const [meetingUrl, setMeetingUrl] = useState(candidate.processMeta?.videoInterview?.meetingUrl || '');
@@ -279,6 +282,24 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
       await reviewDispatchedDocument(candidate.id, doc.id, false, rejectReasonText.trim(), actor);
       setRejectingDocId(null);
     }, `Requested correction for "${doc.title}". Candidate notified.`);
+  };
+
+  const handleDeleteDispatched = async (doc: DocumentRecord) => {
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm('Delete this dispatched document permanently? The candidate will no longer see it.')
+    ) {
+      return;
+    }
+    setDeletingDocId(doc.id);
+    try {
+      await deleteDispatchedDocument(doc.id, actor);
+      showToast(`Deleted dispatched document "${doc.title}".`, 'success');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Unable to delete dispatched document.', 'error');
+    } finally {
+      setDeletingDocId(null);
+    }
   };
 
   const saveInterview = () => {
@@ -534,8 +555,8 @@ Please log in to complete your KYC declaration and review official documents.`;
                           </div>
                         </div>
 
-                        {/* Status Badge */}
-                        <div className="shrink-0">
+                        {/* Status Badge & Delete Dispatch Control */}
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
                           {wfStatus === 'approved' && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -559,6 +580,16 @@ Please log in to complete your KYC declaration and review official documents.`;
                               <span>⏳ Awaiting Candidate</span>
                             </span>
                           )}
+                          <button
+                            type="button"
+                            disabled={isWorking || deletingDocId === doc.id}
+                            onClick={() => void handleDeleteDispatched(doc)}
+                            title="Delete / Revoke Dispatch"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50/70 hover:bg-red-100 dark:bg-red-950/30 dark:hover:bg-red-950/70 text-red-600 dark:text-red-400 text-[11px] font-bold transition-colors disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{deletingDocId === doc.id ? 'Deleting...' : 'Delete Dispatch'}</span>
+                          </button>
                         </div>
                       </div>
 
