@@ -21,6 +21,7 @@ import {
   InterviewPreparationChecklist,
   DispatchedWorkflowMeta,
   DispatchedWorkflowStatus,
+  StoredFileAttachment,
   SchemeType,
 } from '@/types';
 import { prepareUploadFile } from '@/utils/imageCompression';
@@ -57,14 +58,14 @@ interface PortalStoreContextType {
     candidateId: string,
     title: string,
     purpose: string,
-    file: File,
+    files: File | File[],
     payment?: { amount: number; currency: 'EUR' | 'NPR' | 'USD' } | null,
     actor?: string
   ) => Promise<void>;
   submitDispatchedDocResponse: (
     candidateId: string,
     docId: string,
-    signedFile: File,
+    signedFiles: File | File[],
     receiptFile?: File | null,
     transactionRef?: string
   ) => Promise<void>;
@@ -350,13 +351,46 @@ const mapCandidateRow = async (
           ? 'rejected'
           : 'dispatched'
         : undefined;
+      const derivedOfficialFiles: StoredFileAttachment[] | undefined =
+        workflowMeta?.officialFiles && workflowMeta.officialFiles.length > 0
+          ? workflowMeta.officialFiles
+          : storagePath
+          ? [
+              {
+                name:
+                  storagePath.split('/').pop()?.replace(/^(?:dispatched_)?\d+(?:_\d+)?_/, '') ||
+                  source?.filename ||
+                  document.name,
+                storagePath,
+              },
+            ]
+          : undefined;
+      const derivedSignedFiles: StoredFileAttachment[] | undefined =
+        workflowMeta?.signedFiles && workflowMeta.signedFiles.length > 0
+          ? workflowMeta.signedFiles
+          : workflowMeta?.signedStoragePath
+          ? [
+              {
+                name:
+                  workflowMeta.signedStoragePath
+                    .split('/')
+                    .pop()
+                    ?.replace(/^(?:signed_)?\d+(?:_\d+)?_/, '') || 'Signed Document',
+                storagePath: workflowMeta.signedStoragePath,
+              },
+            ]
+          : undefined;
       return {
         ...(source || {}),
         id: document.id,
         key: source?.key || String(document.category || 'document').toLowerCase().replace(/[^a-z0-9]+/g, '_'),
         title: document.name,
         name: document.name,
-        filename: storagePath?.split('/').pop()?.replace(/^\d+_/, '') || source?.filename || document.name,
+        filename:
+          derivedOfficialFiles?.[0]?.name ||
+          storagePath?.split('/').pop()?.replace(/^\d+_/, '') ||
+          source?.filename ||
+          document.name,
         category: document.category || source?.category || 'General',
         date: source?.date || new Date(document.uploaded_at || Date.now()).toLocaleDateString('en-GB'),
         uploadedAt: document.uploaded_at || source?.uploadedAt,
@@ -364,6 +398,7 @@ const mapCandidateRow = async (
         rejectionReason: document.rejection_reason || undefined,
         fileUrl,
         storagePath: storagePath || undefined,
+        officialFiles: derivedOfficialFiles,
         fileData: undefined,
         isCandidateUpload: document.direction === 'candidate_upload',
         isDispatchedByAdmin: document.direction === 'admin_dispatched' || document.category === 'admin_dispatched',
@@ -372,8 +407,9 @@ const mapCandidateRow = async (
         transactionDetails,
         purpose: workflowMeta?.purpose,
         paymentAmount: workflowMeta?.paymentAmount ?? null,
-        signedStoragePath: workflowMeta?.signedStoragePath,
+        signedStoragePath: workflowMeta?.signedStoragePath || derivedSignedFiles?.[0]?.storagePath,
         signedFileUrl,
+        signedFiles: derivedSignedFiles,
         receiptStoragePath: workflowMeta?.receiptStoragePath,
         receiptFileUrl,
         transactionRef: workflowMeta?.transactionRef,
@@ -1304,27 +1340,53 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     candidateId: string,
     title: string,
     purpose: string,
-    file: File,
+    filesOrFile: File | File[],
     payment?: { amount: number; currency: 'EUR' | 'NPR' | 'USD' } | null,
     actor = 'Coordinator Desk'
   ) => {
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     if (!candidate) throw new Error('Candidate profile is not available.');
 
-    const { file: uploadFile } = await prepareUploadFile(file, {
-      maxWidth: 1800,
-      maxHeight: 2400,
-      quality: 0.85,
-      maxSizeBytes: 10 * 1024 * 1024,
-    });
-    const sanitizedFilename = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storagePath = `${candidateId}/dispatched_${Date.now()}_${sanitizedFilename}`;
-    const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
-      contentType: uploadFile.type,
-      upsert: false,
-    });
-    if (uploadError) throw uploadError;
+    const rawFiles = (Array.isArray(filesOrFile) ? filesOrFile : [filesOrFile]).filter(Boolean);
+    if (rawFiles.length === 0) throw new Error('Please attach at least one official file.');
+    if (rawFiles.length > 5) throw new Error('You can attach up to 5 official files per dispatch.');
 
+    const uploadedOfficialFiles: StoredFileAttachment[] = [];
+    const uploadedPaths: string[] = [];
+    const batchTs = Date.now();
+
+    try {
+      for (let idx = 0; idx < rawFiles.length; idx++) {
+        const rawFile = rawFiles[idx];
+        const { file: uploadFile } = await prepareUploadFile(rawFile, {
+          maxWidth: 1800,
+          maxHeight: 2400,
+          quality: 0.85,
+          maxSizeBytes: 5 * 1024 * 1024,
+        });
+        const sanitizedFilename = uploadFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const storagePath = `${candidateId}/dispatched_${batchTs}_${idx}_${sanitizedFilename}`;
+        const { error: uploadError } = await supabase.storage.from('dossier-documents').upload(storagePath, uploadFile, {
+          contentType: uploadFile.type,
+          upsert: false,
+        });
+        if (uploadError) throw uploadError;
+        uploadedPaths.push(storagePath);
+        uploadedOfficialFiles.push({
+          name: uploadFile.name,
+          storagePath,
+          mimeType: uploadFile.type,
+          sizeBytes: uploadFile.size,
+        });
+      }
+    } catch (uploadErr) {
+      if (uploadedPaths.length > 0) {
+        await supabase.storage.from('dossier-documents').remove(uploadedPaths);
+      }
+      throw uploadErr;
+    }
+
+    const primaryStoragePath = uploadedOfficialFiles[0].storagePath;
     const numericAmount = payment && payment.amount > 0 ? Number(payment.amount) : 0;
     const currency = payment?.currency || 'EUR';
     const paymentAmountStr = numericAmount > 0 ? `${currency} ${numericAmount}` : null;
@@ -1336,6 +1398,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currency: numericAmount > 0 ? currency : undefined,
       numericAmount: numericAmount > 0 ? numericAmount : undefined,
       workflowStatus: 'dispatched',
+      officialFiles: uploadedOfficialFiles,
       dispatchedAt: new Date().toISOString(),
     };
 
@@ -1344,7 +1407,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       category: 'admin_dispatched',
       direction: 'admin_dispatched',
       name: title.trim(),
-      storage_path: storagePath,
+      storage_path: primaryStoragePath,
       requires_signature: true,
       status: 'awaiting_signature',
       rejection_reason: null,
@@ -1352,13 +1415,17 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       uploaded_at: new Date().toISOString(),
     });
     if (docError) {
-      await supabase.storage.from('dossier-documents').remove([storagePath]);
+      await supabase.storage.from('dossier-documents').remove(uploadedPaths);
       throw docError;
     }
 
+    const filesLabel =
+      uploadedOfficialFiles.length > 1
+        ? ` (${uploadedOfficialFiles.length} attached files)`
+        : '';
     const notifMessage = paymentAmountStr
-      ? `${purpose.trim()} (Payment Required: ${paymentAmountStr})`
-      : purpose.trim();
+      ? `${purpose.trim()}${filesLabel} (Payment Required: ${paymentAmountStr})`
+      : `${purpose.trim()}${filesLabel}`;
 
     const [{ error: notifError }, { error: auditError }] = await Promise.all([
       supabase.from('notifications').insert({
@@ -1371,7 +1438,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         candidate_id: candidateId,
         actor,
         action: `Dispatched Document: ${title.trim()}`,
-        details: paymentAmountStr ? `${purpose.trim()} | Payment Required: ${paymentAmountStr}` : purpose.trim(),
+        details: `${purpose.trim()}${filesLabel}${paymentAmountStr ? ` | Payment Required: ${paymentAmountStr}` : ''}`,
       }),
     ]);
     if (notifError) throw notifError;
@@ -1382,7 +1449,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const submitDispatchedDocResponse = async (
     candidateId: string,
     docId: string,
-    signedFile: File,
+    signedFilesOrFile: File | File[],
     receiptFile?: File | null,
     transactionRef?: string
   ) => {
@@ -1390,20 +1457,47 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const targetDoc = candidate?.documents.find((d) => d.id === docId);
     if (!candidate || !targetDoc) throw new Error('Dispatched document record not found.');
 
-    const processedSignedResult = await prepareUploadFile(signedFile, {
-      maxWidth: 1800,
-      maxHeight: 2400,
-      quality: 0.85,
-      maxSizeBytes: 10 * 1024 * 1024,
-    });
-    const processedSigned = processedSignedResult.file;
-    const safeSignedName = processedSigned.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const signedStoragePath = `${candidateId}/signed_${Date.now()}_${safeSignedName}`;
-    const { error: signedUpErr } = await supabase.storage.from('dossier-documents').upload(signedStoragePath, processedSigned, {
-      contentType: processedSigned.type,
-      upsert: false,
-    });
-    if (signedUpErr) throw signedUpErr;
+    const rawSignedFiles = (Array.isArray(signedFilesOrFile) ? signedFilesOrFile : [signedFilesOrFile]).filter(Boolean);
+    if (rawSignedFiles.length === 0) throw new Error('Please upload at least one signed document.');
+    if (rawSignedFiles.length > 5) throw new Error('You can upload up to 5 signed files per submission.');
+
+    const uploadedSignedFiles: StoredFileAttachment[] = [];
+    const uploadedPaths: string[] = [];
+    const batchTs = Date.now();
+
+    try {
+      for (let idx = 0; idx < rawSignedFiles.length; idx++) {
+        const rawSigned = rawSignedFiles[idx];
+        const processedSignedResult = await prepareUploadFile(rawSigned, {
+          maxWidth: 1800,
+          maxHeight: 2400,
+          quality: 0.85,
+          maxSizeBytes: 10 * 1024 * 1024,
+        });
+        const processedSigned = processedSignedResult.file;
+        const safeSignedName = processedSigned.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const signedStoragePath = `${candidateId}/signed_${batchTs}_${idx}_${safeSignedName}`;
+        const { error: signedUpErr } = await supabase.storage.from('dossier-documents').upload(signedStoragePath, processedSigned, {
+          contentType: processedSigned.type,
+          upsert: false,
+        });
+        if (signedUpErr) throw signedUpErr;
+        uploadedPaths.push(signedStoragePath);
+        uploadedSignedFiles.push({
+          name: processedSigned.name,
+          storagePath: signedStoragePath,
+          mimeType: processedSigned.type,
+          sizeBytes: processedSigned.size,
+        });
+      }
+    } catch (uploadErr) {
+      if (uploadedPaths.length > 0) {
+        await supabase.storage.from('dossier-documents').remove(uploadedPaths);
+      }
+      throw uploadErr;
+    }
+
+    const primarySignedStoragePath = uploadedSignedFiles[0].storagePath;
 
     let receiptStoragePath = targetDoc.receiptStoragePath;
     if (receiptFile) {
@@ -1415,13 +1509,13 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       });
       const processedReceipt = processedReceiptResult.file;
       const safeReceiptName = processedReceipt.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      receiptStoragePath = `${candidateId}/receipt_${Date.now()}_${safeReceiptName}`;
+      receiptStoragePath = `${candidateId}/receipt_${batchTs}_${safeReceiptName}`;
       const { error: receiptUpErr } = await supabase.storage.from('dossier-documents').upload(receiptStoragePath, processedReceipt, {
         contentType: processedReceipt.type,
         upsert: false,
       });
       if (receiptUpErr) {
-        await supabase.storage.from('dossier-documents').remove([signedStoragePath]);
+        await supabase.storage.from('dossier-documents').remove(uploadedPaths);
         throw receiptUpErr;
       }
     }
@@ -1433,7 +1527,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currency: targetDoc.workflowMeta?.currency,
       numericAmount: targetDoc.workflowMeta?.numericAmount,
       workflowStatus: 'signed',
-      signedStoragePath,
+      officialFiles: targetDoc.officialFiles || targetDoc.workflowMeta?.officialFiles,
+      signedStoragePath: primarySignedStoragePath,
+      signedFiles: uploadedSignedFiles,
       receiptStoragePath,
       transactionRef: transactionRef?.trim() || targetDoc.transactionRef,
       dispatchedAt: targetDoc.workflowMeta?.dispatchedAt || targetDoc.uploadedAt || new Date().toISOString(),
@@ -1451,18 +1547,22 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       .eq('candidate_id', candidateId);
 
     if (updateErr) {
-      const cleanupPaths = [signedStoragePath, ...(receiptFile && receiptStoragePath ? [receiptStoragePath] : [])];
+      const cleanupPaths = [...uploadedPaths, ...(receiptFile && receiptStoragePath ? [receiptStoragePath] : [])];
       await supabase.storage.from('dossier-documents').remove(cleanupPaths);
       throw updateErr;
     }
 
+    const signedCountNote =
+      uploadedSignedFiles.length > 1
+        ? ` (${uploadedSignedFiles.length} signed files)`
+        : '';
     const { error: auditError } = await supabase.from('audit_logs').insert({
       candidate_id: candidateId,
       actor: `${candidate.name} (Applicant)`,
       action: `Candidate Submitted Signed Document & Receipt: ${targetDoc.title}`,
       details: receiptStoragePath
-        ? `Uploaded signed document and payment receipt.${transactionRef?.trim() ? ` Transaction Ref: ${transactionRef.trim()}` : ''}`
-        : 'Uploaded signed document for admin approval.',
+        ? `Uploaded signed document${signedCountNote} and payment receipt.${transactionRef?.trim() ? ` Transaction Ref: ${transactionRef.trim()}` : ''}`
+        : `Uploaded signed document${signedCountNote} for coordinator approval.`,
     });
     if (auditError) throw auditError;
     await refreshStore();
@@ -1536,7 +1636,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currency: targetDoc.workflowMeta?.currency,
       numericAmount: targetDoc.workflowMeta?.numericAmount,
       workflowStatus: approved ? 'approved' : 'rejected',
+      officialFiles: targetDoc.officialFiles || targetDoc.workflowMeta?.officialFiles,
       signedStoragePath: targetDoc.signedStoragePath,
+      signedFiles: targetDoc.signedFiles || targetDoc.workflowMeta?.signedFiles,
       receiptStoragePath: targetDoc.receiptStoragePath,
       transactionRef: targetDoc.transactionRef,
       dispatchedAt: targetDoc.workflowMeta?.dispatchedAt || targetDoc.uploadedAt || new Date().toISOString(),

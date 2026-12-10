@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Inbox,
   CheckCircle2,
+  FileText,
 } from 'lucide-react';
 
 interface DispatchedDocAlertModalProps {
@@ -132,6 +133,23 @@ export const DispatchedDocAlertModal: React.FC<DispatchedDocAlertModalProps> = (
                     </span>
                     {doc.purpose || doc.body}
                   </div>
+
+                  {doc.officialFiles && doc.officialFiles.length > 1 && (
+                    <div className="pt-1 flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-[#10b981] border border-emerald-500/30">
+                        <FileText className="w-3 h-3" />
+                        <span>{doc.officialFiles.length} Official Files Attached:</span>
+                      </span>
+                      {doc.officialFiles.map((att, idx) => (
+                        <span
+                          key={`${att.storagePath}-${idx}`}
+                          className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800/80 text-slate-200 border border-white/10 truncate max-w-[200px]"
+                        >
+                          {idx + 1}. {att.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
 
                   {isRejected && doc.rejectionReason && (
                     <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/30 text-[11px] text-rose-200 leading-relaxed">

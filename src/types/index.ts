@@ -44,6 +44,13 @@ export type DocumentStatus =
 
 export type DispatchedWorkflowStatus = 'dispatched' | 'signed' | 'approved' | 'rejected';
 
+export interface StoredFileAttachment {
+  name: string;
+  storagePath: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
 export interface DispatchedWorkflowMeta {
   schema: 'dispatched_workflow_v1';
   purpose: string;
@@ -51,7 +58,9 @@ export interface DispatchedWorkflowMeta {
   currency?: 'EUR' | 'NPR' | 'USD';
   numericAmount?: number;
   workflowStatus: DispatchedWorkflowStatus;
+  officialFiles?: StoredFileAttachment[];
   signedStoragePath?: string;
+  signedFiles?: StoredFileAttachment[];
   receiptStoragePath?: string;
   transactionRef?: string;
   dispatchedAt: string;
@@ -72,6 +81,7 @@ export interface DocumentRecord {
   rejectionReason?: string;
   fileUrl?: string;
   storagePath?: string;
+  officialFiles?: StoredFileAttachment[];
   uploadedAt?: string;
   isCandidateUpload?: boolean;
   category?: string;
@@ -91,6 +101,7 @@ export interface DocumentRecord {
   paymentAmount?: string | null;
   signedStoragePath?: string;
   signedFileUrl?: string;
+  signedFiles?: StoredFileAttachment[];
   receiptStoragePath?: string;
   receiptFileUrl?: string;
   transactionRef?: string;

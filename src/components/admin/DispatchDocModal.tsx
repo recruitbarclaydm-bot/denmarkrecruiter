@@ -6,7 +6,7 @@ import { usePortalStore } from '@/context/PortalStoreContext';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { supabase } from '@/lib/supabase';
-import { X, Send, DollarSign, Upload, RefreshCw } from 'lucide-react';
+import { X, Send, DollarSign, Upload, RefreshCw, FileText } from 'lucide-react';
 
 interface DispatchDocModalProps {
   isOpen: boolean;
@@ -48,7 +48,8 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
   const [purpose, setPurpose] = useState('');
   const [paymentAmount, setPaymentAmount] = useState('');
   const [currency, setCurrency] = useState<'EUR' | 'NPR' | 'USD'>('EUR');
-  const [attachedFile, setAttachedFile] = useState<File | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Restore saved draft from sessionStorage when opening modal for this candidate
@@ -100,20 +101,57 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
 
   const finalTitle = selectedTitleOption === 'Custom' ? customTitle.trim() : selectedTitleOption;
 
+  const formatFileSize = (bytes: number) =>
+    bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
+
+  const appendOfficialFiles = (incoming: File[]) => {
+    if (incoming.length === 0) return;
+
+    const acceptedMimeTypes = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp']);
+    const acceptedExtensions = /\.(pdf|jpe?g|png|webp)$/i;
+    const validFiles: File[] = [];
+    const errors: string[] = [];
+
+    for (const file of incoming) {
+      const hasValidType = acceptedMimeTypes.has(file.type) || acceptedExtensions.test(file.name);
+      if (!hasValidType) {
+        errors.push(`"${file.name}" is not a PDF, JPG, PNG, or WEBP file.`);
+        continue;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        errors.push(`"${file.name}" exceeds the 5MB limit.`);
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    if (errors.length > 0) {
+      showToast(errors[0], 'error');
+    }
+
+    if (validFiles.length === 0) return;
+
+    setAttachedFiles((prev) => {
+      const existingKeys = new Set(prev.map((f) => `${f.name}:${f.size}`));
+      const dedupedNew = validFiles.filter((f) => !existingKeys.has(`${f.name}:${f.size}`));
+      const combined = [...prev, ...dedupedNew];
+      if (combined.length > 5) {
+        showToast('Maximum 5 official files can be attached per dispatch.', 'warning');
+        return combined.slice(0, 5);
+      }
+      return combined;
+    });
+  };
+
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      showToast('Please select a PDF, JPG, PNG, or WEBP file.', 'error');
-      event.target.value = '';
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('Attached file must be 5MB or smaller.', 'error');
-      event.target.value = '';
-      return;
-    }
-    setAttachedFile(file);
+    const selectedList = Array.from(event.target.files || []);
+    appendOfficialFiles(selectedList);
+    event.target.value = '';
+  };
+
+  const removeAttachedFile = (indexToRemove: number) => {
+    if (isSubmitting) return;
+    setAttachedFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
   const clearDraftAndResetForm = () => {
@@ -125,7 +163,8 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
     setPurpose('');
     setPaymentAmount('');
     setCurrency('EUR');
-    setAttachedFile(null);
+    setAttachedFiles([]);
+    setIsDraggingOver(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -145,8 +184,8 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
       showToast('Purpose / Instructions are required.', 'error');
       return;
     }
-    if (!attachedFile) {
-      showToast('Please attach the official PDF, JPG, PNG, or WEBP file.', 'error');
+    if (attachedFiles.length === 0) {
+      showToast('Please attach at least one official PDF, JPG, PNG, or WEBP file.', 'error');
       return;
     }
 
@@ -162,7 +201,7 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
         candidate.id,
         finalTitle,
         purpose.trim(),
-        attachedFile,
+        attachedFiles,
         paymentPayload,
         user?.name || 'Coordinator Desk'
       );
@@ -180,25 +219,29 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
               purpose: purpose.trim(),
               paymentAmount: paymentPayload ? paymentPayload.amount : 0,
               currency: paymentPayload ? paymentPayload.currency : currency,
+              attachedFileNames: attachedFiles.map((f) => f.name),
+              fileCount: attachedFiles.length,
             },
           }
         );
+        const countLabel = attachedFiles.length > 1 ? ` (${attachedFiles.length} files)` : '';
         if (emailError || !emailRes?.sent) {
           const reason = emailError?.message || emailRes?.error || 'Email service unavailable';
           showToast(
-            `Document "${finalTitle}" saved to portal, but email notification failed (${reason}).`,
+            `Document "${finalTitle}"${countLabel} saved to portal, but email notification failed (${reason}).`,
             'warning'
           );
         } else {
           showToast(
-            `Dispatched "${finalTitle}" and emailed ${candidate.email}.`,
+            `Dispatched "${finalTitle}"${countLabel} and emailed ${candidate.email}.`,
             'success'
           );
         }
       } catch (emailErr) {
         const reason = emailErr instanceof Error ? emailErr.message : 'Email service unreachable';
+        const countLabel = attachedFiles.length > 1 ? ` (${attachedFiles.length} files)` : '';
         showToast(
-          `Document "${finalTitle}" saved to portal, but email notification failed (${reason}).`,
+          `Document "${finalTitle}"${countLabel} saved to portal, but email notification failed (${reason}).`,
           'warning'
         );
       }
@@ -317,29 +360,92 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
             </p>
           </div>
 
-          {/* 4. Attach Official File (Decoupled button + ref input to prevent accidental form submit/reset) */}
-          <div>
-            <span className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-              4. Attach Official File (PDF, JPG, PNG, WEBP up to 5MB) *
-            </span>
+          {/* 4. Attach Official Files (Multi-file dropzone + decoupled multiple input) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                4. Attach Official File(s) (Up to 5 files · PDF, JPG, PNG, WEBP, max 5MB each) *
+              </span>
+              {attachedFiles.length > 0 && (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                  {attachedFiles.length}/5 Attached
+                </span>
+              )}
+            </div>
+
             <button
               type="button"
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!isSubmitting && attachedFiles.length < 5) setIsDraggingOver(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDraggingOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDraggingOver(false);
+                if (isSubmitting) return;
+                appendOfficialFiles(Array.from(e.dataTransfer.files || []));
+              }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (attachedFiles.length >= 5) {
+                  showToast('Maximum 5 official files can be attached per dispatch.', 'warning');
+                  return;
+                }
                 fileInputRef.current?.click();
               }}
-              className="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-xl bg-slate-50 dark:bg-slate-800/40 hover:border-emerald-500 cursor-pointer transition-colors"
+              className={`flex flex-col items-center justify-center w-full p-4 border-2 border-dashed rounded-xl cursor-pointer transition-colors ${
+                isDraggingOver
+                  ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 hover:border-emerald-500'
+              }`}
             >
               <Upload className="w-6 h-6 text-slate-400 mb-1.5" />
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                {attachedFile ? attachedFile.name : 'Click to attach PDF, JPG, PNG, or WEBP'}
+                {attachedFiles.length > 0
+                  ? 'Click or drop additional file(s) to append'
+                  : 'Click or drag & drop PDF, JPG, PNG, or WEBP file(s)'}
               </span>
               <span className="text-[10px] text-slate-400 mt-0.5">
-                {attachedFile
-                  ? `${(attachedFile.size / 1024).toFixed(1)} KB ready`
-                  : 'Max 5MB · Uploaded securely to private bucket'}
+                Up to 5 files (e.g., NOC + COE PDFs) · Max 5MB per file
               </span>
             </button>
+
+            {attachedFiles.length > 0 && (
+              <ul className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                {attachedFiles.map((file, idx) => (
+                  <li
+                    key={`${file.name}-${file.size}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {idx + 1}. {file.name}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                        ({formatFileSize(file.size)})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => removeAttachedFile(idx)}
+                      aria-label={`Remove ${file.name}`}
+                      className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors shrink-0 disabled:opacity-40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
 
           {/* Actions */}
@@ -354,11 +460,17 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={isSubmitting || !attachedFile}
+              disabled={isSubmitting || attachedFiles.length === 0}
               className="px-5 py-2 text-xs font-bold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shadow-sm flex items-center gap-2 transition-colors disabled:opacity-50"
             >
               {isSubmitting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-              <span>{isSubmitting ? 'Dispatching...' : 'Dispatch to Candidate'}</span>
+              <span>
+                {isSubmitting
+                  ? 'Dispatching...'
+                  : attachedFiles.length > 1
+                  ? `Dispatch ${attachedFiles.length} Files to Candidate`
+                  : 'Dispatch to Candidate'}
+              </span>
             </button>
           </div>
         </form>
@@ -367,6 +479,7 @@ export const DispatchDocModal: React.FC<DispatchDocModalProps> = ({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp"
           onChange={handleFileChange}
           className="hidden"

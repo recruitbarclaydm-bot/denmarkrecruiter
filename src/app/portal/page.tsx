@@ -207,7 +207,7 @@ export default function CandidatePortalPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'actions' | 'kyc' | 'documents' | 'appointments' | 'support'>('overview');
 
   // Dispatched Action Requests state
-  const [signedFilesMap, setSignedFilesMap] = useState<Record<string, File | null>>({});
+  const [signedFilesMap, setSignedFilesMap] = useState<Record<string, File[]>>({});
   const [receiptFilesMap, setReceiptFilesMap] = useState<Record<string, File | null>>({});
   const [txRefMap, setTxRefMap] = useState<Record<string, string>>({});
   const [actionErrorsMap, setActionErrorsMap] = useState<Record<string, string>>({});
@@ -930,13 +930,13 @@ export default function CandidatePortalPage() {
   };
 
   const handleSubmitDispatchedAction = async (doc: DocumentRecord) => {
-    const signedFile = signedFilesMap[doc.id];
+    const signedFiles = signedFilesMap[doc.id] || [];
     const receiptFile = receiptFilesMap[doc.id];
     const requiresPayment = Boolean(doc.paymentAmount);
 
     setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
 
-    if (!signedFile) {
+    if (signedFiles.length === 0) {
       const msg = 'Please upload your signed document (Step 2) before submitting.';
       setActionErrorsMap((prev) => ({ ...prev, [doc.id]: msg }));
       showToast(msg, 'error');
@@ -954,11 +954,11 @@ export default function CandidatePortalPage() {
       await submitDispatchedDocResponse(
         candidate.id,
         doc.id,
-        signedFile,
+        signedFiles,
         receiptFile || null,
         txRefMap[doc.id] || ''
       );
-      setSignedFilesMap((prev) => ({ ...prev, [doc.id]: null }));
+      setSignedFilesMap((prev) => ({ ...prev, [doc.id]: [] }));
       setReceiptFilesMap((prev) => ({ ...prev, [doc.id]: null }));
       setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
       showToast(`Submitted "${doc.title}" — Under Coordinator Review.`, 'success');
@@ -1708,8 +1708,20 @@ export default function CandidatePortalPage() {
                   const requiresPayment = Boolean(doc.paymentAmount);
                   const isInteractive = wfStatus === 'dispatched' || wfStatus === 'rejected';
                   const isSubmittingThis = submittingActionDocId === doc.id;
-                  const selectedSignedFile = signedFilesMap[doc.id];
+                  const selectedSignedFiles = signedFilesMap[doc.id] || [];
                   const selectedReceiptFile = receiptFilesMap[doc.id];
+                  const officialAttachments =
+                    doc.officialFiles && doc.officialFiles.length > 0
+                      ? doc.officialFiles
+                      : doc.storagePath
+                      ? [{ name: doc.filename, storagePath: doc.storagePath }]
+                      : [];
+                  const submittedSignedAttachments =
+                    doc.signedFiles && doc.signedFiles.length > 0
+                      ? doc.signedFiles
+                      : doc.signedStoragePath
+                      ? [{ name: doc.signedStoragePath.split('/').pop() || 'Signed Copy', storagePath: doc.signedStoragePath }]
+                      : [];
 
                   return (
                     <div
@@ -1787,74 +1799,174 @@ export default function CandidatePortalPage() {
                         </div>
                       )}
 
-                      {/* Step 1 — Download Official Document */}
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                            Step 1 &mdash; Download Official Document
+                      {/* Step 1 — Download Official Document(s) */}
+                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                              Step 1 &mdash; Download Official Document{officialAttachments.length > 1 ? `s (${officialAttachments.length} Files)` : ''}
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {officialAttachments.length > 1
+                                ? `Open or download all ${officialAttachments.length} official documents attached by your coordinator, review every page, and sign as instructed.`
+                                : 'Open or download the official document attached by your coordinator, review all pages, and sign as instructed.'}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
-                            Open or download the official document attached by your coordinator, review all pages, and sign as instructed.
-                          </p>
+                          {officialAttachments.length <= 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                officialAttachments[0]?.storagePath
+                                  ? void handleOpenSignedStorage(officialAttachments[0].storagePath)
+                                  : void previewDocument(doc)
+                              }
+                              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-sm transition-colors"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download Official File</span>
+                            </button>
+                          )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => (doc.storagePath ? void handleOpenSignedStorage(doc.storagePath) : void previewDocument(doc))}
-                          className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-sm transition-colors"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Download Official File</span>
-                        </button>
+
+                        {officialAttachments.length > 1 && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            {officialAttachments.map((att, idx) => (
+                              <button
+                                key={`${att.storagePath}-${idx}`}
+                                type="button"
+                                onClick={() => void handleOpenSignedStorage(att.storagePath)}
+                                className="px-3.5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-between gap-2 shadow-sm transition-colors text-left"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span className="truncate">
+                                    Download Official File {idx + 1}: {att.name}
+                                  </span>
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
 
                       {/* Steps 2-4 (Interactive Upload & Submit) OR Submitted Summary */}
                       {isInteractive ? (
                         <div className="space-y-4">
                           <div className={`grid grid-cols-1 ${requiresPayment ? 'md:grid-cols-2' : ''} gap-4`}>
-                            {/* Step 2 — Upload Signed Document * */}
+                            {/* Step 2 — Upload Signed Document(s) * */}
                             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 space-y-2.5">
-                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                                Step 2 &mdash; Upload Signed Document *
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                  Step 2 &mdash; Upload Signed Document{officialAttachments.length > 1 ? '(s)' : ''} *
+                                </span>
+                                {selectedSignedFiles.length > 0 && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                                    {selectedSignedFiles.length} Ready
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] text-slate-500">
-                                Upload your signed scan or mobile photo (PDF, JPG, PNG, WebP, HEIC/HEIF up to 10MB).
+                                {officialAttachments.length > 1
+                                  ? 'Upload signed files separately (up to 5) or a single combined PDF (PDF, JPG, PNG, WebP, HEIC/HEIF up to 10MB each).'
+                                  : 'Upload your signed scan or mobile photo (PDF, JPG, PNG, WebP, HEIC/HEIF up to 10MB).'}
                               </p>
                               <label className="flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-emerald-500 bg-white dark:bg-slate-900 cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors">
                                 <Upload className="w-4 h-4 text-emerald-600 shrink-0" />
                                 <span className="truncate">
-                                  {selectedSignedFile ? selectedSignedFile.name : 'Choose Signed File (PDF/JPG/PNG/HEIC)'}
+                                  {selectedSignedFiles.length > 0
+                                    ? officialAttachments.length > 1
+                                      ? 'Add or Replace Signed File(s) (PDF/JPG/PNG/HEIC)'
+                                      : `${selectedSignedFiles[0].name} (Click to replace)`
+                                    : officialAttachments.length > 1
+                                    ? 'Choose Signed File(s) (Multi-select supported)'
+                                    : 'Choose Signed File (PDF/JPG/PNG/HEIC)'}
                                 </span>
                                 <input
                                   type="file"
+                                  multiple={officialAttachments.length > 1}
                                   accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
                                   className="hidden"
                                   onChange={(e) => {
-                                    const file = e.target.files?.[0] || null;
-                                    if (!file) return;
+                                    const picked = Array.from(e.target.files || []);
+                                    e.target.value = '';
+                                    if (picked.length === 0) return;
+
                                     const maxBytes = 10 * 1024 * 1024;
-                                    const validExt = /\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(file.name);
-                                    const validMime = /^(application\/pdf|image\/(jpeg|jpg|png|webp|heic|heif))$/i.test(file.type);
-                                    if (!validExt && !validMime) {
-                                      setActionErrorsMap((prev) => ({
-                                        ...prev,
-                                        [doc.id]: `Unsupported file format (${file.name}). Please upload PDF, JPG, PNG, WebP, or HEIC/HEIF.`,
-                                      }));
-                                      e.target.value = '';
-                                      return;
+                                    const validBatch: File[] = [];
+                                    for (const file of picked) {
+                                      const validExt = /\.(pdf|jpe?g|png|webp|heic|heif)$/i.test(file.name);
+                                      const validMime = /^(application\/pdf|image\/(jpeg|jpg|png|webp|heic|heif))$/i.test(file.type);
+                                      if (!validExt && !validMime) {
+                                        setActionErrorsMap((prev) => ({
+                                          ...prev,
+                                          [doc.id]: `Unsupported file format (${file.name}). Please upload PDF, JPG, PNG, WebP, or HEIC/HEIF.`,
+                                        }));
+                                        return;
+                                      }
+                                      if (file.size > maxBytes) {
+                                        setActionErrorsMap((prev) => ({
+                                          ...prev,
+                                          [doc.id]: `File "${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
+                                        }));
+                                        return;
+                                      }
+                                      validBatch.push(file);
                                     }
-                                    if (file.size > maxBytes) {
-                                      setActionErrorsMap((prev) => ({
-                                        ...prev,
-                                        [doc.id]: `File "${file.name}" exceeds the 10 MB limit (${(file.size / (1024 * 1024)).toFixed(1)} MB).`,
-                                      }));
-                                      e.target.value = '';
-                                      return;
-                                    }
+
                                     setActionErrorsMap((prev) => ({ ...prev, [doc.id]: '' }));
-                                    setSignedFilesMap((prev) => ({ ...prev, [doc.id]: file }));
+                                    setSignedFilesMap((prev) => {
+                                      if (officialAttachments.length <= 1) {
+                                        return { ...prev, [doc.id]: validBatch.slice(0, 1) };
+                                      }
+                                      const existing = prev[doc.id] || [];
+                                      const existingKeys = new Set(existing.map((f) => `${f.name}:${f.size}`));
+                                      const appended = [
+                                        ...existing,
+                                        ...validBatch.filter((f) => !existingKeys.has(`${f.name}:${f.size}`)),
+                                      ];
+                                      if (appended.length > 5) {
+                                        showToast('Maximum 5 signed files can be uploaded per submission.', 'warning');
+                                        return { ...prev, [doc.id]: appended.slice(0, 5) };
+                                      }
+                                      return { ...prev, [doc.id]: appended };
+                                    });
                                   }}
                                 />
                               </label>
+
+                              {selectedSignedFiles.length > 0 && (
+                                <ul className="space-y-1.5 pt-0.5">
+                                  {selectedSignedFiles.map((file, idx) => (
+                                    <li
+                                      key={`${file.name}-${file.size}-${idx}`}
+                                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                                    >
+                                      <span className="flex items-center gap-1.5 min-w-0">
+                                        <FileText className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                          {selectedSignedFiles.length > 1 ? `${idx + 1}. ${file.name}` : file.name}
+                                        </span>
+                                        <span className="text-slate-400 font-mono shrink-0">
+                                          ({file.size >= 1024 * 1024 ? `${(file.size / (1024 * 1024)).toFixed(1)} MB` : `${(file.size / 1024).toFixed(0)} KB`})
+                                        </span>
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSignedFilesMap((prev) => ({
+                                            ...prev,
+                                            [doc.id]: (prev[doc.id] || []).filter((_, i) => i !== idx),
+                                          }))
+                                        }
+                                        aria-label={`Remove ${file.name}`}
+                                        className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors shrink-0"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
                             </div>
 
                             {/* Step 3 — Upload Payment Receipt (when paymentAmount specified) */}
@@ -1927,7 +2039,7 @@ export default function CandidatePortalPage() {
                             </span>
                             <button
                               type="button"
-                              disabled={isSubmittingThis || !selectedSignedFile}
+                              disabled={isSubmittingThis || selectedSignedFiles.length === 0}
                               onClick={() => void handleSubmitDispatchedAction(doc)}
                               className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50"
                             >
@@ -1940,7 +2052,9 @@ export default function CandidatePortalPage() {
                                 {isSubmittingThis
                                   ? 'Submitting...'
                                   : requiresPayment
-                                  ? 'Submit Signed Doc & Payment Receipt'
+                                  ? `Submit Signed Doc${selectedSignedFiles.length > 1 ? `s (${selectedSignedFiles.length})` : ''} & Payment Receipt`
+                                  : selectedSignedFiles.length > 1
+                                  ? `Submit ${selectedSignedFiles.length} Signed Documents`
                                   : 'Submit Signed Document'}
                               </span>
                             </button>
@@ -1964,16 +2078,21 @@ export default function CandidatePortalPage() {
                             )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
-                            {doc.signedStoragePath && (
+                            {submittedSignedAttachments.map((att, idx) => (
                               <button
+                                key={`${att.storagePath}-${idx}`}
                                 type="button"
-                                onClick={() => void handleOpenSignedStorage(doc.signedStoragePath)}
+                                onClick={() => void handleOpenSignedStorage(att.storagePath)}
                                 className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1"
                               >
-                                <ExternalLink className="w-3.5 h-3.5" />
-                                <span>View Signed Copy</span>
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate max-w-[220px]">
+                                  {submittedSignedAttachments.length > 1
+                                    ? `View Signed File ${idx + 1}: ${att.name}`
+                                    : 'View Signed Copy'}
+                                </span>
                               </button>
-                            )}
+                            ))}
                             {doc.receiptStoragePath && (
                               <button
                                 type="button"

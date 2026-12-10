@@ -82,6 +82,10 @@ Deno.serve(async (req: Request) => {
     let currency = String(payload?.currency || "EUR").trim().toUpperCase();
     let numericAmount = Number(payload?.paymentAmount ?? 0);
     const hasPaymentReceipt = Boolean(payload?.hasPaymentReceipt);
+    let attachedFileNames: string[] = Array.isArray(payload?.attachedFileNames)
+      ? payload.attachedFileNames.map((n: unknown) => String(n || "").trim()).filter(Boolean)
+      : [];
+    let fileCount = Number(payload?.fileCount || 0);
 
     let zoomDateTime = String(payload?.zoomDateTime || payload?.zoom_date_time || "").trim();
     if (!zoomDateTime && (payload?.zoom_date || payload?.zoom_time)) {
@@ -92,16 +96,22 @@ Deno.serve(async (req: Request) => {
     let zoomLink = String(payload?.zoomLink || payload?.zoom_link || "").trim();
 
     // If invoked via DB webhook on dossier_documents, extract workflow metadata from signature_data
-    if (payload?.record?.signature_data && (!purpose || !numericAmount)) {
+    if (payload?.record?.signature_data) {
       try {
         const wf = JSON.parse(String(payload.record.signature_data));
         if (!purpose && typeof wf?.purpose === "string") purpose = wf.purpose.trim();
         if (!numericAmount && wf?.numericAmount) numericAmount = Number(wf.numericAmount);
         if (wf?.currency) currency = String(wf.currency).toUpperCase();
+        if (attachedFileNames.length === 0 && Array.isArray(wf?.officialFiles)) {
+          attachedFileNames = wf.officialFiles
+            .map((f: { name?: string }) => String(f?.name || "").trim())
+            .filter(Boolean);
+        }
       } catch {
         // Ignore non-JSON signature_data
       }
     }
+    if (!fileCount) fileCount = attachedFileNames.length || 1;
 
     // Look up candidate name/email/Zoom schedule from public.candidates if missing in payload
     if ((!candidateEmail || !candidateName || (eventType === "approved" && !zoomDateTime && !zoomLink)) && candidateId) {
@@ -155,6 +165,8 @@ Deno.serve(async (req: Request) => {
         ? `€${amountFormatted} EUR`
         : `${currency.toUpperCase()} ${amountFormatted}`
       : "";
+    const hasMultipleFiles = fileCount > 1 || attachedFileNames.length > 1;
+    const effectiveFileCount = Math.max(fileCount, attachedFileNames.length);
     const portalUrl = "https://dmrec.in.net/portal";
     const safeZoomUrl = /^https?:\/\//i.test(zoomLink) ? zoomLink : "";
     const hasZoomSchedule = Boolean(zoomDateTime || zoomMeetingId || zoomPasscode || safeZoomUrl);
@@ -195,19 +207,32 @@ Deno.serve(async (req: Request) => {
         : [
             `Dear ${safeCandidateName},`,
             "",
-            `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
+            hasMultipleFiles
+              ? `Your recruitment coordinator has uploaded ${effectiveFileCount} official documents to your DMREC Candidate Portal for your review and response.`
+              : `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
             "",
             `Document Title: ${documentTitle}`,
             `Official Case Notice: ${safePurpose}`,
+            ...(hasMultipleFiles
+              ? [
+                  `Attached Official Files (${effectiveFileCount}): ${
+                    attachedFileNames.length > 0
+                      ? attachedFileNames.map((name, idx) => `${idx + 1}. ${name}`).join(", ")
+                      : `${effectiveFileCount} files`
+                  }`,
+                ]
+              : []),
             ...(hasPayment ? [`Processing Fee: ${formattedPayment}`] : []),
             "",
             "How to complete this request:",
             `1. Open your DMREC Candidate Portal (${portalUrl}) and sign in with your registered email and password.`,
             '2. Go to the "Action Requests & Receipts" tab.',
-            "3. Download the official document, review all details, and complete your signature.",
+            hasMultipleFiles
+              ? `3. Download all ${effectiveFileCount} attached official documents, review all details, and complete your signatures.`
+              : "3. Download the official document, review all details, and complete your signature.",
             hasPayment
-              ? `4. Upload your signed document along with your ${formattedPayment} payment receipt and submit.`
-              : "4. Upload your signed document copy and click Submit.",
+              ? `4. Upload your signed document${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} along with your ${formattedPayment} payment receipt and submit.`
+              : `4. Upload your signed document copy${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} and click Submit.`,
             "",
             `Direct Portal Link: ${portalUrl}`,
             "",
@@ -317,7 +342,11 @@ Deno.serve(async (req: Request) => {
     const dispatchedBodyHtml = `
               <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
               <p style="margin:0 0 18px 0;">
-                Your recruitment coordinator has placed a new official document in your DMREC Candidate Portal for your review and submission.
+                ${
+                  hasMultipleFiles
+                    ? `Your recruitment coordinator has placed <strong>${effectiveFileCount} official documents</strong> in your DMREC Candidate Portal for your review and submission.`
+                    : "Your recruitment coordinator has placed a new official document in your DMREC Candidate Portal for your review and submission."
+                }
               </p>
 
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:20px;">
@@ -333,9 +362,29 @@ Deno.serve(async (req: Request) => {
                     <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:4px;">
                       Official Case Notice
                     </div>
-                    <div style="font-size:14px;color:#334155;white-space:pre-wrap;margin-bottom:${hasPayment ? "14px" : "0"};">
+                    <div style="font-size:14px;color:#334155;white-space:pre-wrap;margin-bottom:${hasMultipleFiles || hasPayment ? "14px" : "0"};">
                       ${escapeHtml(safePurpose)}
                     </div>
+
+                    ${
+                      hasMultipleFiles
+                        ? `<div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:6px;">
+                             Attached Official Files (${effectiveFileCount})
+                           </div>
+                           <ul style="margin:0 0 ${hasPayment ? "14px" : "0"} 0;padding-left:18px;font-size:13px;color:#0f172a;">
+                             ${
+                               attachedFileNames.length > 0
+                                 ? attachedFileNames
+                                     .map(
+                                       (fileName, idx) =>
+                                         `<li style="margin-bottom:3px;"><strong>${idx + 1}.</strong> ${escapeHtml(fileName)}</li>`
+                                     )
+                                     .join("")
+                                 : `<li>${effectiveFileCount} official files available in portal</li>`
+                             }
+                           </ul>`
+                        : ""
+                    }
 
                     ${
                       hasPayment
@@ -355,11 +404,15 @@ Deno.serve(async (req: Request) => {
               <ol style="margin:0 0 22px 0;padding-left:20px;color:#334155;">
                 <li style="margin-bottom:6px;">Sign in to your DMREC Candidate Portal using your registered email and password.</li>
                 <li style="margin-bottom:6px;">Open the <strong>Action Requests &amp; Receipts</strong> tab.</li>
-                <li style="margin-bottom:6px;">Download the official file, review all terms, and apply your signature.</li>
+                <li style="margin-bottom:6px;">${
+                  hasMultipleFiles
+                    ? `Download all ${effectiveFileCount} official files, review all terms, and apply your signatures.`
+                    : "Download the official file, review all terms, and apply your signature."
+                }</li>
                 <li>${
                   hasPayment
-                    ? `Upload your signed document and your <strong>${escapeHtml(formattedPayment)}</strong> payment receipt to complete submission.`
-                    : "Upload your signed document copy and click Submit."
+                    ? `Upload your signed document${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} and your <strong>${escapeHtml(formattedPayment)}</strong> payment receipt to complete submission.`
+                    : `Upload your signed document copy${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} and click Submit.`
                 }</li>
               </ol>
 
