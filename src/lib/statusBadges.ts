@@ -24,12 +24,12 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
 };
 
 export function isKycApproved(candidate: CandidateRecord): boolean {
-  const normalized = String(candidate.kycStatus || '').toLowerCase();
+  const normalized = String(candidate.kycStatus || '').trim().toLowerCase();
   return normalized === 'verified' || normalized === 'approved';
 }
 
 export function getKycBadge(candidate: CandidateRecord): StatusBadgeMeta {
-  const normalized = String(candidate.kycStatus || '').toLowerCase();
+  const normalized = String(candidate.kycStatus || '').trim().toLowerCase();
   if (normalized === 'verified' || normalized === 'approved') {
     return {
       code: 'verified',
@@ -66,13 +66,39 @@ export function getKycBadge(candidate: CandidateRecord): StatusBadgeMeta {
   };
 }
 
+function isDocVerifiedStatus(doc: DocumentRecord): boolean {
+  const status = String(doc.status || '').trim().toLowerCase();
+  const wf = String(doc.workflowStatus || '').trim().toLowerCase();
+  return status === 'verified' || status === 'approved' || wf === 'approved' || wf === 'verified';
+}
+
+function isDocRejectedStatus(doc: DocumentRecord): boolean {
+  const status = String(doc.status || '').trim().toLowerCase();
+  const wf = String(doc.workflowStatus || '').trim().toLowerCase();
+  return status === 'rejected' || wf === 'rejected';
+}
+
+function isDocPendingStatus(doc: DocumentRecord): boolean {
+  if (isDocVerifiedStatus(doc) || isDocRejectedStatus(doc)) return false;
+  const status = String(doc.status || '').trim().toLowerCase();
+  const wf = String(doc.workflowStatus || '').trim().toLowerCase();
+  return (
+    status === 'pending' ||
+    status === 'signed_pending_review' ||
+    status === 'action_required' ||
+    status === 'flagged' ||
+    wf === 'dispatched' ||
+    wf === 'signed'
+  );
+}
+
 function isUploadedOrDispatchedDoc(doc: DocumentRecord): boolean {
   return Boolean(doc.storagePath || doc.signedStoragePath || doc.fileUrl || doc.fileData);
 }
 
 export function getDocBadge(candidate: CandidateRecord): StatusBadgeMeta {
   const docs = candidate.documents || [];
-  const hasRejected = docs.some((doc) => doc.status === 'rejected');
+  const hasRejected = docs.some(isDocRejectedStatus);
   if (hasRejected) {
     return {
       code: 'not_verified',
@@ -88,7 +114,7 @@ export function getDocBadge(candidate: CandidateRecord): StatusBadgeMeta {
   );
   const withBinary = docs.filter(isUploadedOrDispatchedDoc);
 
-  if (docs.length === 0 || withBinary.length === 0) {
+  if (docs.length === 0 || (withBinary.length === 0 && !docs.some(isDocVerifiedStatus))) {
     return {
       code: 'no_docs',
       label: 'Doc: No Docs',
@@ -98,12 +124,7 @@ export function getDocBadge(candidate: CandidateRecord): StatusBadgeMeta {
     };
   }
 
-  const hasPending = docs.some(
-    (doc) =>
-      doc.status === 'pending' ||
-      doc.status === 'signed_pending_review' ||
-      doc.status === 'action_required'
-  );
+  const hasPending = docs.some(isDocPendingStatus);
   if (hasPending) {
     return {
       code: 'pending',
@@ -115,8 +136,8 @@ export function getDocBadge(candidate: CandidateRecord): StatusBadgeMeta {
   }
 
   const allVerified =
-    candidateUploadedDocs.length > 0 &&
-    docs.every((doc) => doc.status === 'verified' || doc.workflowStatus === 'approved');
+    (candidateUploadedDocs.length > 0 || docs.length > 0) &&
+    docs.every(isDocVerifiedStatus);
   if (allVerified) {
     return {
       code: 'all_verified',
@@ -141,16 +162,11 @@ export function candidateNeedsKyc(candidate: CandidateRecord): boolean {
 }
 
 export function candidateHasDocIssues(candidate: CandidateRecord): boolean {
-  return (candidate.documents || []).some((doc) => doc.status === 'rejected');
+  return (candidate.documents || []).some(isDocRejectedStatus);
 }
 
 export function candidateHasDocsPending(candidate: CandidateRecord): boolean {
-  return (candidate.documents || []).some(
-    (doc) =>
-      doc.status === 'pending' ||
-      doc.status === 'signed_pending_review' ||
-      doc.status === 'action_required'
-  );
+  return (candidate.documents || []).some(isDocPendingStatus);
 }
 
 export interface FormattedAuditEntry {

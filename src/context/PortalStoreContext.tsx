@@ -83,14 +83,29 @@ interface PortalStoreContextType {
   deleteDispatchedDocument: (documentId: string, actor?: string) => Promise<void>;
   selectCandidate: (id: string) => void;
   deleteCandidatePermanently: (candidateId: string) => Promise<void>;
-  approveAccount: (candidateId: string, sponsorCode?: string, caseOrderId?: string, actor?: string) => void;
-  rejectAccount: (candidateId: string, reason: string, actor?: string) => void;
+  approveAccount: (
+    candidateId: string,
+    sponsorCode?: string,
+    caseOrderId?: string,
+    actor?: string
+  ) => Promise<boolean>;
+  rejectAccount: (candidateId: string, reason: string, actor?: string) => Promise<boolean>;
   verifyDocument: (
     candidateId: string,
     docId: string,
     actor?: string
-  ) => Promise<{ emailSent: boolean; emailError?: string }>;
-  rejectDocument: (candidateId: string, docId: string, reason: string, actor?: string) => void;
+  ) => Promise<{ verified: boolean; emailSent: boolean; emailError?: string; error?: string }>;
+  bulkVerifyDocuments: (
+    candidateId: string,
+    docIds: string[],
+    actor?: string
+  ) => Promise<{ verifiedCount: number; error?: string }>;
+  rejectDocument: (
+    candidateId: string,
+    docId: string,
+    reason: string,
+    actor?: string
+  ) => Promise<boolean>;
   reuploadDocument: (
     candidateId: string,
     docId: string,
@@ -113,8 +128,8 @@ interface PortalStoreContextType {
     signatureDataUrl: string,
     legalName: string
   ) => void;
-  approveKyc: (candidateId: string, actor?: string) => void;
-  rejectKyc: (candidateId: string, note: string, actor?: string) => void;
+  approveKyc: (candidateId: string, actor?: string) => Promise<boolean>;
+  rejectKyc: (candidateId: string, note: string, actor?: string) => Promise<boolean>;
   updateCandidateKyc: (candidateId: string, data: Partial<CandidateRecord>) => Promise<void>;
   setCandidateStage: (
     candidateId: string,
@@ -228,10 +243,11 @@ const parseKycNote = (rawValue: unknown): { rejectionNote: string; extended: Par
 };
 
 const toUiDocumentStatus = (status: string): DocumentRecord['status'] => {
-  if (status === 'awaiting_signature') return 'action_required';
-  if (status === 'signed_pending_review') return 'signed_pending_review';
-  if (status === 'rejected') return 'rejected';
-  if (status === 'verified') return 'verified';
+  const normalized = String(status || '').trim().toLowerCase();
+  if (normalized === 'awaiting_signature') return 'action_required';
+  if (normalized === 'signed_pending_review') return 'signed_pending_review';
+  if (normalized === 'rejected') return 'rejected';
+  if (normalized === 'verified' || normalized === 'approved') return 'verified';
   return 'pending';
 };
 
@@ -322,8 +338,14 @@ const persistCandidateDiff = async (previous: CandidateRecord | undefined, candi
     const payload = toDocumentRow(candidate.id, document, uploadedPath);
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(document.id);
     const result = oldDocument && isUuid
-      ? await supabase.from('dossier_documents').update(payload).eq('id', document.id)
-      : await supabase.from('dossier_documents').insert(payload);
+      ? await supabase
+          .from('dossier_documents')
+          .update(payload)
+          .eq('id', document.id)
+          .eq('candidate_id', candidate.id)
+          .select('id')
+          .single()
+      : await supabase.from('dossier_documents').insert(payload).select('id').single();
     if (result.error) throw result.error;
   }
 
@@ -597,10 +619,43 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const isAdminRouteRef = useRef<boolean>(isAdminRoute);
   const activeMutationsRef = useRef<number>(0);
   const deletedDocIdsRef = useRef<Set<string>>(new Set());
+  const recentlyMutatedDocIdsRef = useRef<Map<string, number>>(new Map());
+  const recentlyMutatedCandidateIdsRef = useRef<Map<string, number>>(new Map());
   const lastSecondaryRefreshAtRef = useRef<number>(0);
   const secondaryRefreshInFlightRef = useRef<Promise<void> | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string>('');
   const [isInitialized, setIsInitialized] = useState(false);
+
+  const markDocsRecentlyMutated = useCallback((docIds: string[]) => {
+    const now = Date.now();
+    for (const id of docIds) {
+      if (id) recentlyMutatedDocIdsRef.current.set(id, now);
+    }
+  }, []);
+
+  const isDocRecentlyMutated = useCallback((docId: string, ttlMs = 8000): boolean => {
+    const ts = recentlyMutatedDocIdsRef.current.get(docId);
+    if (!ts) return false;
+    if (Date.now() - ts > ttlMs) {
+      recentlyMutatedDocIdsRef.current.delete(docId);
+      return false;
+    }
+    return true;
+  }, []);
+
+  const markCandidateRecentlyMutated = useCallback((candidateId: string) => {
+    if (candidateId) recentlyMutatedCandidateIdsRef.current.set(candidateId, Date.now());
+  }, []);
+
+  const isCandidateRecentlyMutated = useCallback((candidateId: string, ttlMs = 8000): boolean => {
+    const ts = recentlyMutatedCandidateIdsRef.current.get(candidateId);
+    if (!ts) return false;
+    if (Date.now() - ts > ttlMs) {
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      return false;
+    }
+    return true;
+  }, []);
 
   useEffect(() => {
     isAdminRouteRef.current = isAdminRoute;
@@ -683,12 +738,41 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const notifRows = (notificationResult.data || []) as DbNotificationRow[];
       const auditRows = (auditResult.data || []) as DbAuditLogRow[];
 
-      const hydrated = await Promise.all(rows.map((row) => mapCandidateRow(
-        row,
-        docRows.filter((item) => item.candidate_id === row.id && !deletedDocIdsRef.current.has(item.id)),
-        notifRows.filter((item) => item.candidate_id === row.id),
-        auditRows.filter((item) => item.candidate_id === row.id)
-      )));
+      const hydrated = await Promise.all(rows.map(async (row) => {
+        const mapped = await mapCandidateRow(
+          row,
+          docRows.filter((item) => item.candidate_id === row.id && !deletedDocIdsRef.current.has(item.id)),
+          notifRows.filter((item) => item.candidate_id === row.id),
+          auditRows.filter((item) => item.candidate_id === row.id)
+        );
+        const existingLocal = candidatesRef.current.find((c) => c.id === row.id);
+        if (!existingLocal) return mapped;
+
+        const mergedDocs = mapped.documents.map((doc) => {
+          if (isDocRecentlyMutated(doc.id)) {
+            const localDoc = existingLocal.documents.find((d) => d.id === doc.id);
+            if (localDoc) return localDoc;
+          }
+          return doc;
+        });
+
+        const preserveCand = isCandidateRecentlyMutated(row.id);
+        return {
+          ...mapped,
+          ...(preserveCand
+            ? {
+                accountStatus: existingLocal.accountStatus,
+                kycStatus: existingLocal.kycStatus,
+                kycNote: existingLocal.kycNote,
+                accountRejectionReason: existingLocal.accountRejectionReason,
+                employer: existingLocal.employer,
+                siriCaseOrder: existingLocal.siriCaseOrder,
+              }
+            : {}),
+          documents: mergedDocs,
+        };
+      }));
+      if (activeMutationsRef.current > 0) return;
       lastSecondaryRefreshAtRef.current = Date.now();
       candidatesRef.current = hydrated;
       setCandidates(hydrated);
@@ -771,7 +855,15 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             const candDocs = docRows.filter(
               (item) => item.candidate_id === candidate.id && !deletedDocIdsRef.current.has(item.id)
             );
-            const mappedDocs = await Promise.all(candDocs.map((docRow) => mapSingleDocumentRow(docRow, base)));
+            const mappedDocs = await Promise.all(
+              candDocs.map(async (docRow) => {
+                if (isDocRecentlyMutated(docRow.id)) {
+                  const localDoc = candidate.documents.find((d) => d.id === docRow.id);
+                  if (localDoc) return localDoc;
+                }
+                return mapSingleDocumentRow(docRow, base);
+              })
+            );
             const mappedNotifs = notifRows
               .filter((item) => item.candidate_id === candidate.id && !String(item.title || '').startsWith('crm:'))
               .map(mapNotificationRow);
@@ -867,6 +959,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
       const newRow = payload.new as DbDocumentRow | null;
       if (!newRow?.id || !newRow?.candidate_id || deletedDocIdsRef.current.has(newRow.id)) return;
+      if (isDocRecentlyMutated(newRow.id)) return;
 
       const targetCandidate = candidatesRef.current.find((c) => c.id === newRow.candidate_id);
       if (!targetCandidate) {
@@ -2087,9 +2180,10 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     candidatesRef.current = optimistic;
     setCandidates(optimistic);
 
+    markDocsRecentlyMutated([docId]);
     activeMutationsRef.current += 1;
     try {
-      const { error: updateErr } = await supabase
+      const { data: confirmedRow, error: updateErr } = await supabase
         .from('dossier_documents')
         .update({
           status: approved ? 'verified' : 'rejected',
@@ -2097,8 +2191,16 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           signature_data: JSON.stringify(updatedMeta),
         })
         .eq('id', docId)
-        .eq('candidate_id', candidateId);
-      if (updateErr) throw updateErr;
+        .eq('candidate_id', candidateId)
+        .select('*')
+        .single();
+      if (updateErr || !confirmedRow) {
+        throw updateErr || new Error('Dispatched document row was not updated in Supabase.');
+      }
+
+      const base = getBaseTemplateForCandidate(candidate.email, candidate.schemeType);
+      const confirmedDoc = await mapSingleDocumentRow(confirmedRow as DbDocumentRow, base);
+      markDocsRecentlyMutated([docId]);
 
       const notifTitle = approved
         ? `Approved: ${targetDoc.title}`
@@ -2107,28 +2209,61 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ? `Your signed document${targetDoc.receiptStoragePath ? ' and payment receipt' : ''} for "${targetDoc.title}" have been approved by your coordinator.`
         : `Coordinator requested correction for "${targetDoc.title}": ${rejectionReason.trim()}`;
 
-      const [{ error: notifErr }, { error: auditErr }] = await Promise.all([
-        supabase.from('notifications').insert({
-          candidate_id: candidateId,
-          title: notifTitle,
-          message: notifMessage,
-          is_read: false,
-        }),
-        supabase.from('audit_logs').insert({
-          candidate_id: candidateId,
-          actor,
-          action: approved
-            ? `Approved Signed Doc & Receipt: ${targetDoc.title}`
-            : `Requested Correction for Dispatched Doc: ${targetDoc.title}`,
-          details: approved ? 'Coordinator approved signed document and payment submission.' : `Reason: ${rejectionReason.trim()}`,
-        }),
+      const [{ data: insertedNotif, error: notifErr }, { data: insertedAudit, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMessage,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: approved
+              ? `Approved Signed Doc & Receipt: ${targetDoc.title}`
+              : `Requested Correction for Dispatched Doc: ${targetDoc.title}`,
+            details: approved ? 'Coordinator approved signed document and payment submission.' : `Reason: ${rejectionReason.trim()}`,
+          })
+          .select('*')
+          .single(),
       ]);
-      if (notifErr) throw notifErr;
-      if (auditErr) throw auditErr;
-      await refreshStore();
+      if (notifErr) console.warn('Notification insert failed after dispatch review:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert failed after dispatch review:', auditErr.message);
+
+      const newNotif = insertedNotif
+        ? mapNotificationRow(insertedNotif as DbNotificationRow)
+        : pushNotification(candidate, notifTitle, notifMessage, approved ? 'success' : 'warning');
+      const newAudit = insertedAudit
+        ? mapAuditLogRow(insertedAudit as DbAuditLogRow)
+        : createAuditEntry(
+            actor,
+            approved ? `Approved Signed Doc & Receipt: ${targetDoc.title}` : `Requested Correction for Dispatched Doc: ${targetDoc.title}`,
+            approved ? 'Coordinator approved signed document and payment submission.' : `Reason: ${rejectionReason.trim()}`
+          );
+
+      const nextCandidates = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              documents: c.documents.map((d) => (d.id === docId ? confirmedDoc : d)),
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = nextCandidates;
+      setCandidates(nextCandidates);
     } catch (error) {
+      recentlyMutatedDocIdsRef.current.delete(docId);
       candidatesRef.current = previous;
       setCandidates(previous);
+      console.error('Supabase reviewDispatchedDocument UPDATE failed:', error);
       showToast(error instanceof Error ? error.message : 'Unable to save review decision.', 'error');
       throw error;
     } finally {
@@ -2248,80 +2383,258 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
-  // Account Approval for Registration
-  const approveAccount = (
+  // Account Approval for Registration (direct Supabase update + .select().single())
+  const approveAccount = async (
     candidateId: string,
     sponsorCode?: string,
     caseOrderId?: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ) => {
-    const updated = candidatesRef.current.map((c) => {
-      if (c.id === candidateId) {
-        const notif = pushNotification(
-          c,
-          'Account Approved & Portal Unlocked',
-          `Your registration has been approved. Sponsor code ${sponsorCode || c.employer.sponsorCode} and Case Order ID ${caseOrderId || c.siriCaseOrder.caseOrderId} have been registered.`,
-          'success'
-        );
-        const log = createAuditEntry(
-          actor,
-          'Account Registration Approved',
-          `Unlocked candidate portal dossier. Assigned Sponsor: ${sponsorCode || c.employer.sponsorCode}`
-        );
+  ): Promise<boolean> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      showToast('Candidate record not found in memory.', 'error');
+      return false;
+    }
 
-        return {
-          ...c,
-          accountStatus: 'approved' as AccountStatus,
-          accountRejectionReason: undefined,
-          kycNote: '',
-          employer: {
-            ...c.employer,
-            sponsorCode: sponsorCode || c.employer.sponsorCode,
-          },
-          siriCaseOrder: {
-            ...c.siriCaseOrder,
-            caseOrderId: caseOrderId || c.siriCaseOrder.caseOrderId,
-          },
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+    const nextSponsorCode = sponsorCode || targetCandidate.employer.sponsorCode;
+    const nextCaseOrderId = caseOrderId || targetCandidate.siriCaseOrder.caseOrderId;
+    const nextKycNote = serializeKycNote({ ...targetCandidate, kycNote: '' });
+
+    const previous = candidatesRef.current;
+    const optimisticCandidate: CandidateRecord = {
+      ...targetCandidate,
+      accountStatus: 'approved',
+      accountRejectionReason: undefined,
+      kycNote: '',
+      employer: {
+        ...targetCandidate.employer,
+        sponsorCode: nextSponsorCode,
+      },
+      siriCaseOrder: {
+        ...targetCandidate.siriCaseOrder,
+        caseOrderId: nextCaseOrderId,
+      },
+    };
+    const optimisticList = previous.map((c) => (c.id === candidateId ? optimisticCandidate : c));
+    markCandidateRecentlyMutated(candidateId);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('candidates')
+        .update({
+          account_status: 'approved',
+          sponsor_code: nextSponsorCode || null,
+          case_order_id: nextCaseOrderId || null,
+          kyc_note: nextKycNote,
+        })
+        .eq('id', candidateId)
+        .select('id, account_status, sponsor_code, case_order_id, kyc_note')
+        .single();
+
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Database refused account approval update.';
+        console.error('Supabase approveAccount UPDATE failed:', updateErr);
+        recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Failed to approve account: ${errMsg}`, 'error');
+        return false;
       }
-      return c;
-    });
-    saveToStorage(updated);
+
+      const confirmedNotifTitle = 'Account Approved & Portal Unlocked';
+      const confirmedNotifMsg = `Your registration has been approved. Sponsor code ${confirmedRow.sponsor_code || nextSponsorCode} and Case Order ID ${confirmedRow.case_order_id || nextCaseOrderId} have been registered.`;
+      const auditAction = 'Account Registration Approved';
+      const auditDetails = `Unlocked candidate portal dossier. Assigned Sponsor: ${confirmedRow.sponsor_code || nextSponsorCode}`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: confirmedNotifTitle,
+            message: confirmedNotifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after account approval:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after account approval:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, confirmedNotifTitle, confirmedNotifMsg, 'success');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      markCandidateRecentlyMutated(candidateId);
+      const confirmedStatus = String(confirmedRow.account_status || 'approved').trim().toLowerCase() as AccountStatus;
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              accountStatus: confirmedStatus,
+              accountRejectionReason: undefined,
+              kycNote: '',
+              employer: {
+                ...c.employer,
+                sponsorCode: confirmedRow.sponsor_code || nextSponsorCode,
+              },
+              siriCaseOrder: {
+                ...c.siriCaseOrder,
+                caseOrderId: confirmedRow.case_order_id || nextCaseOrderId,
+              },
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      return true;
+    } catch (error) {
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to save account approval.';
+      console.error('Supabase approveAccount exception:', error);
+      showToast(`Failed to approve account: ${errMsg}`, 'error');
+      return false;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
   };
 
-  const rejectAccount = (
+  const rejectAccount = async (
     candidateId: string,
     reason: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ) => {
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        const notif = pushNotification(
-          c,
-          'Registration Feedback & Action Required',
-          `Your account registration was not approved: ${reason}. Please update your details or contact the help desk.`,
-          'error'
-        );
-        const log = createAuditEntry(
-          actor,
-          'Account Registration Rejected',
-          `Registration rejected. Reason: ${reason}`
-        );
+  ): Promise<boolean> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      showToast('Candidate record not found in memory.', 'error');
+      return false;
+    }
 
-        return {
-          ...c,
-          accountStatus: 'rejected' as AccountStatus,
-          accountRejectionReason: reason,
-          kycNote: reason,
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+    const cleanReason = reason.trim();
+    const nextKycNote = serializeKycNote({ ...targetCandidate, kycNote: cleanReason });
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? {
+            ...c,
+            accountStatus: 'rejected' as AccountStatus,
+            accountRejectionReason: cleanReason,
+            kycNote: cleanReason,
+          }
+        : c
+    );
+    markCandidateRecentlyMutated(candidateId);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('candidates')
+        .update({
+          account_status: 'rejected',
+          kyc_note: nextKycNote,
+        })
+        .eq('id', candidateId)
+        .select('id, account_status')
+        .single();
+
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Database refused account status update.';
+        console.error('Supabase rejectAccount UPDATE failed:', updateErr);
+        recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Failed to update account hold: ${errMsg}`, 'error');
+        return false;
       }
-      return c;
-    });
-    saveToStorage(updated);
+
+      const notifTitle = 'Registration Feedback & Action Required';
+      const notifMsg = `Your account registration was not approved: ${cleanReason}. Please update your details or contact the help desk.`;
+      const auditAction = 'Account Registration Rejected';
+      const auditDetails = `Registration rejected. Reason: ${cleanReason}`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after account rejection:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after account rejection:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'error');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      markCandidateRecentlyMutated(candidateId);
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              accountStatus: String(confirmedRow.account_status || 'rejected').trim().toLowerCase() as AccountStatus,
+              accountRejectionReason: cleanReason,
+              kycNote: cleanReason,
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      return true;
+    } catch (error) {
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to save account hold status.';
+      console.error('Supabase rejectAccount exception:', error);
+      showToast(`Failed to update account hold: ${errMsg}`, 'error');
+      return false;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
   };
 
   // Permanent Candidate Deletion (Storage + DB + Auth RPC)
@@ -2388,101 +2701,408 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
-  // Document Verification
-  const verifyDocument = (
+  // Document Verification (direct Supabase update + .select().single() confirmation)
+  const verifyDocument = async (
     candidateId: string,
     docId: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ): Promise<{ emailSent: boolean; emailError?: string }> => {
+  ): Promise<{ verified: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
     const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
-    let verifiedDocTitle = 'Document';
-
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        const updatedDocs = c.documents.map((d) => {
-          if (d.id === docId) {
-            verifiedDocTitle = d.title || d.name || 'Document';
-            return {
-              ...d,
-              status: 'verified' as const,
-              rejectionReason: undefined,
-            };
-          }
-          return d;
-        });
-
-        const notif = pushNotification(
-          c,
-          'Document Approved',
-          `Your document "${verifiedDocTitle}" has been verified and cleared by the caseworker.`,
-          'success'
-        );
-        const log = createAuditEntry(
-          actor,
-          'Document Verified',
-          `Approved document: ${verifiedDocTitle}`
-        );
-
-        return {
-          ...c,
-          documents: updatedDocs,
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
-      }
-      return c;
-    });
-    saveToStorage(updated);
-
-    if (targetCandidate) {
-      return sendDocumentApprovedEmail(targetCandidate, verifiedDocTitle);
+    if (!targetCandidate) {
+      const msg = 'Candidate profile not loaded.';
+      showToast(msg, 'error');
+      return { verified: false, emailSent: false, emailError: msg, error: msg };
     }
-    return Promise.resolve({ emailSent: false, emailError: 'Candidate profile not loaded.' });
+
+    const targetDoc = targetCandidate.documents.find((d) => d.id === docId);
+    if (!targetDoc) {
+      const msg = 'Document record not found.';
+      showToast(msg, 'error');
+      return { verified: false, emailSent: false, emailError: msg, error: msg };
+    }
+
+    const verifiedDocTitle = targetDoc.title || targetDoc.name || 'Document';
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? {
+            ...c,
+            documents: c.documents.map((d) =>
+              d.id === docId
+                ? { ...d, status: 'verified' as const, rejectionReason: undefined }
+                : d
+            ),
+          }
+        : c
+    );
+    markDocsRecentlyMutated([docId]);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('dossier_documents')
+        .update({
+          status: 'verified',
+          rejection_reason: null,
+        })
+        .eq('id', docId)
+        .eq('candidate_id', candidateId)
+        .select('*')
+        .single();
+
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Document status could not be updated in database.';
+        console.error('Supabase verifyDocument UPDATE failed:', updateErr);
+        recentlyMutatedDocIdsRef.current.delete(docId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Verification failed for "${verifiedDocTitle}": ${errMsg}`, 'error');
+        return { verified: false, emailSent: false, emailError: errMsg, error: errMsg };
+      }
+
+      const base = getBaseTemplateForCandidate(targetCandidate.email, targetCandidate.schemeType);
+      const confirmedDoc = await mapSingleDocumentRow(confirmedRow as DbDocumentRow, base);
+      markDocsRecentlyMutated([docId]);
+
+      const notifTitle = 'Document Approved';
+      const notifMsg = `Your document "${verifiedDocTitle}" has been verified and cleared by the caseworker.`;
+      const auditAction = 'Document Verified';
+      const auditDetails = `Approved document: ${verifiedDocTitle}`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after document verification:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after document verification:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'success');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              documents: c.documents.map((d) => (d.id === docId ? confirmedDoc : d)),
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+    } catch (error) {
+      recentlyMutatedDocIdsRef.current.delete(docId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to persist document verification.';
+      console.error('Supabase verifyDocument exception:', error);
+      showToast(`Verification failed for "${verifiedDocTitle}": ${errMsg}`, 'error');
+      return { verified: false, emailSent: false, emailError: errMsg, error: errMsg };
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
+
+    const emailRes = await sendDocumentApprovedEmail(targetCandidate, verifiedDocTitle);
+    return {
+      verified: true,
+      emailSent: emailRes.emailSent,
+      emailError: emailRes.emailError,
+    };
   };
 
-  const rejectDocument = (
+  // Batch verify multiple candidate documents in a single Supabase UPDATE
+  const bulkVerifyDocuments = async (
+    candidateId: string,
+    docIds: string[],
+    actor = 'Coordinator Desk'
+  ): Promise<{ verifiedCount: number; error?: string }> => {
+    const uniqueDocIds = Array.from(new Set(docIds.filter(Boolean)));
+    if (uniqueDocIds.length === 0) {
+      return { verifiedCount: 0, error: 'No documents selected.' };
+    }
+
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      const msg = 'Candidate profile not loaded.';
+      showToast(msg, 'error');
+      return { verifiedCount: 0, error: msg };
+    }
+
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? {
+            ...c,
+            documents: c.documents.map((d) =>
+              uniqueDocIds.includes(d.id)
+                ? { ...d, status: 'verified' as const, rejectionReason: undefined }
+                : d
+            ),
+          }
+        : c
+    );
+    markDocsRecentlyMutated(uniqueDocIds);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRows, error: updateErr } = await supabase
+        .from('dossier_documents')
+        .update({
+          status: 'verified',
+          rejection_reason: null,
+        })
+        .eq('candidate_id', candidateId)
+        .in('id', uniqueDocIds)
+        .select('*');
+
+      if (updateErr || !confirmedRows || confirmedRows.length === 0) {
+        const errMsg = updateErr?.message || 'No matching document rows were updated in database.';
+        console.error('Supabase bulkVerifyDocuments UPDATE failed:', updateErr);
+        for (const id of uniqueDocIds) recentlyMutatedDocIdsRef.current.delete(id);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Bulk verification failed: ${errMsg}`, 'error');
+        return { verifiedCount: 0, error: errMsg };
+      }
+
+      const typedConfirmed = confirmedRows as DbDocumentRow[];
+      const base = getBaseTemplateForCandidate(targetCandidate.email, targetCandidate.schemeType);
+      const confirmedDocs = await Promise.all(typedConfirmed.map((row) => mapSingleDocumentRow(row, base)));
+      const confirmedMap = new Map(confirmedDocs.map((d) => [d.id, d]));
+      markDocsRecentlyMutated(confirmedDocs.map((d) => d.id));
+
+      const patchedDocs = targetCandidate.documents.map((d) => confirmedMap.get(d.id) || d);
+      const candidateUploadedDocs = patchedDocs.filter(
+        (d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin)
+      );
+      const allCandidateDocsVerified =
+        candidateUploadedDocs.length > 0 &&
+        candidateUploadedDocs.every((d) => String(d.status || '').toLowerCase() === 'verified');
+
+      const docNames = confirmedDocs.map((d) => d.title || d.name || 'Document');
+      const notifTitle = allCandidateDocsVerified
+        ? 'All Submitted Documents Verified'
+        : `${confirmedDocs.length} Document${confirmedDocs.length === 1 ? '' : 's'} Verified by Coordinator`;
+      const notifMsg = allCandidateDocsVerified
+        ? `All ${candidateUploadedDocs.length} submitted dossier documents have been verified by your coordinator.`
+        : `Coordinator verified ${confirmedDocs.length} document${confirmedDocs.length === 1 ? '' : 's'}: ${docNames.join(', ')}.`;
+      const auditAction = 'Bulk Document Verification';
+      const auditDetails = `Coordinator verified ${confirmedDocs.length} document(s): ${docNames.join(', ')}.`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after bulk document verification:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after bulk document verification:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'success');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              documents: c.documents.map((d) => confirmedMap.get(d.id) || d),
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      showToast(`${confirmedDocs.length} document${confirmedDocs.length === 1 ? '' : 's'} verified.`, 'success');
+      return { verifiedCount: confirmedDocs.length };
+    } catch (error) {
+      for (const id of uniqueDocIds) recentlyMutatedDocIdsRef.current.delete(id);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to complete bulk document verification.';
+      console.error('Supabase bulkVerifyDocuments exception:', error);
+      showToast(`Bulk verification failed: ${errMsg}`, 'error');
+      return { verifiedCount: 0, error: errMsg };
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
+  };
+
+  const rejectDocument = async (
     candidateId: string,
     docId: string,
     reason: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ) => {
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        let rejectedDocTitle = 'Document';
-        const updatedDocs = c.documents.map((d) => {
-          if (d.id === docId) {
-            rejectedDocTitle = d.title || d.name || 'Document';
-            return {
-              ...d,
-              status: 'rejected' as const,
-              rejectionReason: reason,
-            };
+  ): Promise<boolean> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      showToast('Candidate profile not loaded.', 'error');
+      return false;
+    }
+
+    const targetDoc = targetCandidate.documents.find((d) => d.id === docId);
+    if (!targetDoc) {
+      showToast('Document record not found.', 'error');
+      return false;
+    }
+
+    const cleanReason = reason.trim();
+    const rejectedDocTitle = targetDoc.title || targetDoc.name || 'Document';
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? {
+            ...c,
+            documents: c.documents.map((d) =>
+              d.id === docId
+                ? { ...d, status: 'rejected' as const, rejectionReason: cleanReason }
+                : d
+            ),
           }
-          return d;
-        });
+        : c
+    );
+    markDocsRecentlyMutated([docId]);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
 
-        const notif = pushNotification(
-          c,
-          'Document Requires Re-upload',
-          `"${rejectedDocTitle}" was rejected: ${reason}. Please upload a new scan to proceed.`,
-          'warning'
-        );
-        const log = createAuditEntry(
-          actor,
-          'Document Rejected',
-          `Flagged "${rejectedDocTitle}". Feedback: ${reason}`
-        );
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('dossier_documents')
+        .update({
+          status: 'rejected',
+          rejection_reason: cleanReason,
+        })
+        .eq('id', docId)
+        .eq('candidate_id', candidateId)
+        .select('*')
+        .single();
 
-        return {
-          ...c,
-          documents: updatedDocs,
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Document status could not be updated in database.';
+        console.error('Supabase rejectDocument UPDATE failed:', updateErr);
+        recentlyMutatedDocIdsRef.current.delete(docId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Failed to reject "${rejectedDocTitle}": ${errMsg}`, 'error');
+        return false;
       }
-      return c;
-    });
-    saveToStorage(updated);
+
+      const base = getBaseTemplateForCandidate(targetCandidate.email, targetCandidate.schemeType);
+      const confirmedDoc = await mapSingleDocumentRow(confirmedRow as DbDocumentRow, base);
+      markDocsRecentlyMutated([docId]);
+
+      const notifTitle = 'Document Requires Re-upload';
+      const notifMsg = `"${rejectedDocTitle}" was rejected: ${cleanReason}. Please upload a new scan to proceed.`;
+      const auditAction = 'Document Rejected';
+      const auditDetails = `Flagged "${rejectedDocTitle}". Feedback: ${cleanReason}`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after document rejection:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after document rejection:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'warning');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              documents: c.documents.map((d) => (d.id === docId ? confirmedDoc : d)),
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      return true;
+    } catch (error) {
+      recentlyMutatedDocIdsRef.current.delete(docId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to save document rejection.';
+      console.error('Supabase rejectDocument exception:', error);
+      showToast(`Failed to reject "${rejectedDocTitle}": ${errMsg}`, 'error');
+      return false;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
   };
 
   const reuploadDocument = (
@@ -2633,65 +3253,226 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     saveToStorage(updated);
   };
 
-  // KYC Approval / Rejection
-  const approveKyc = (candidateId: string, actor = 'Morten Nyborg (SIRI Caseworker)') => {
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        const notif = pushNotification(
-          c,
-          'KYC Verification Clearance Approved',
-          'Your biometric and statutory identity documents have met all Danish SIRI compliance standards.',
-          'success'
-        );
-        const log = createAuditEntry(
-          actor,
-          'KYC Clearance Approved',
-          'All identity records, MRZ parameters, and background checks endorsed.'
-        );
+  // KYC Approval / Rejection (direct Supabase update + .select().single() confirmation)
+  const approveKyc = async (
+    candidateId: string,
+    actor = 'Morten Nyborg (SIRI Caseworker)'
+  ): Promise<boolean> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      showToast('Candidate profile not loaded.', 'error');
+      return false;
+    }
 
-        return {
-          ...c,
-          kycStatus: 'verified' as KycStatus,
-          kycNote: '',
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+    const nextKycNote = serializeKycNote({ ...targetCandidate, kycNote: '' });
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? { ...c, kycStatus: 'verified' as KycStatus, kycNote: '' }
+        : c
+    );
+    markCandidateRecentlyMutated(candidateId);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('candidates')
+        .update({
+          kyc_status: 'verified',
+          kyc_note: nextKycNote,
+        })
+        .eq('id', candidateId)
+        .select('id, kyc_status, kyc_note')
+        .single();
+
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Database refused KYC approval update.';
+        console.error('Supabase approveKyc UPDATE failed:', updateErr);
+        recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Failed to approve KYC: ${errMsg}`, 'error');
+        return false;
       }
-      return c;
-    });
-    saveToStorage(updated);
+
+      const notifTitle = 'KYC Verification Clearance Approved';
+      const notifMsg = 'Your biometric and statutory identity documents have met all Danish SIRI compliance standards.';
+      const auditAction = 'KYC Clearance Approved';
+      const auditDetails = 'All identity records, MRZ parameters, and background checks endorsed.';
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after KYC approval:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after KYC approval:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'success');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      markCandidateRecentlyMutated(candidateId);
+      const confirmedKycStatus = String(confirmedRow.kyc_status || 'verified').trim().toLowerCase() as KycStatus;
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              kycStatus: confirmedKycStatus,
+              kycNote: '',
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      return true;
+    } catch (error) {
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to save KYC approval.';
+      console.error('Supabase approveKyc exception:', error);
+      showToast(`Failed to approve KYC: ${errMsg}`, 'error');
+      return false;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
   };
 
-  const rejectKyc = (
+  const rejectKyc = async (
     candidateId: string,
     note: string,
     actor = 'Morten Nyborg (SIRI Caseworker)'
-  ) => {
-    const updated = candidates.map((c) => {
-      if (c.id === candidateId) {
-        const notif = pushNotification(
-          c,
-          'KYC Review Notice',
-          `Caseworker has requested updates to your identity dossier: ${note}. Please update your KYC information.`,
-          'warning'
-        );
-        const log = createAuditEntry(
-          actor,
-          'KYC Clearance Flagged',
-          `KYC dossier flagged for correction. Note: ${note}`
-        );
+  ): Promise<boolean> => {
+    const targetCandidate = candidatesRef.current.find((c) => c.id === candidateId);
+    if (!targetCandidate) {
+      showToast('Candidate profile not loaded.', 'error');
+      return false;
+    }
 
-        return {
-          ...c,
-          kycStatus: 'rejected' as KycStatus,
-          kycNote: note,
-          notifications: [notif, ...c.notifications],
-          auditLog: [log, ...c.auditLog],
-        };
+    const cleanNote = note.trim();
+    const nextKycNote = serializeKycNote({ ...targetCandidate, kycNote: cleanNote });
+    const previous = candidatesRef.current;
+    const optimisticList = previous.map((c) =>
+      c.id === candidateId
+        ? { ...c, kycStatus: 'rejected' as KycStatus, kycNote: cleanNote }
+        : c
+    );
+    markCandidateRecentlyMutated(candidateId);
+    candidatesRef.current = optimisticList;
+    setCandidates(optimisticList);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedRow, error: updateErr } = await supabase
+        .from('candidates')
+        .update({
+          kyc_status: 'rejected',
+          kyc_note: nextKycNote,
+        })
+        .eq('id', candidateId)
+        .select('id, kyc_status, kyc_note')
+        .single();
+
+      if (updateErr || !confirmedRow) {
+        const errMsg = updateErr?.message || 'Database refused KYC correction update.';
+        console.error('Supabase rejectKyc UPDATE failed:', updateErr);
+        recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+        candidatesRef.current = previous;
+        setCandidates(previous);
+        showToast(`Failed to flag KYC: ${errMsg}`, 'error');
+        return false;
       }
-      return c;
-    });
-    saveToStorage(updated);
+
+      const notifTitle = 'KYC Review Notice';
+      const notifMsg = `Caseworker has requested updates to your identity dossier: ${cleanNote}. Please update your KYC information.`;
+      const auditAction = 'KYC Clearance Flagged';
+      const auditDetails = `KYC dossier flagged for correction. Note: ${cleanNote}`;
+
+      const [{ data: notifRow, error: notifErr }, { data: auditRow, error: auditErr }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      if (notifErr) console.warn('Notification insert error after KYC flag:', notifErr.message);
+      if (auditErr) console.warn('Audit log insert error after KYC flag:', auditErr.message);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(targetCandidate, notifTitle, notifMsg, 'warning');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      markCandidateRecentlyMutated(candidateId);
+      const syncedList = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              kycStatus: String(confirmedRow.kyc_status || 'rejected').trim().toLowerCase() as KycStatus,
+              kycNote: cleanNote,
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = syncedList;
+      setCandidates(syncedList);
+      return true;
+    } catch (error) {
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = error instanceof Error ? error.message : 'Unable to flag KYC dossier.';
+      console.error('Supabase rejectKyc exception:', error);
+      showToast(`Failed to flag KYC: ${errMsg}`, 'error');
+      return false;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
   };
 
   // Candidate updates their personal Basic Details & KYC data (ALWAYS uses upsert so missing rows never fail)
@@ -3315,6 +4096,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         approveAccount,
         rejectAccount,
         verifyDocument,
+        bulkVerifyDocuments,
         rejectDocument,
         reuploadDocument,
         dispatchAdminDocument,

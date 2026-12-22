@@ -504,13 +504,15 @@ Please log in to complete your KYC declaration and review official documents.`;
             ) : (
               <div className="space-y-4">
                 {dispatchedDocuments.map((doc) => {
+                  const normalizedDocStatus = String(doc.status || '').trim().toLowerCase();
+                  const rawWf = String(doc.workflowStatus || '').trim().toLowerCase();
                   const wfStatus =
-                    doc.workflowStatus ||
-                    (doc.status === 'verified'
+                    rawWf ||
+                    (normalizedDocStatus === 'verified' || normalizedDocStatus === 'approved'
                       ? 'approved'
-                      : doc.status === 'signed_pending_review'
+                      : normalizedDocStatus === 'signed_pending_review'
                       ? 'signed'
-                      : doc.status === 'rejected'
+                      : normalizedDocStatus === 'rejected'
                       ? 'rejected'
                       : 'dispatched');
 

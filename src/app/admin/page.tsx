@@ -84,6 +84,7 @@ export default function AdminPage() {
     approveAccount,
     rejectAccount,
     verifyDocument,
+    bulkVerifyDocuments,
     rejectDocument,
     approveKyc,
     rejectKyc,
@@ -158,6 +159,12 @@ export default function AdminPage() {
   const [bulkNoticeTitle, setBulkNoticeTitle] = useState('');
   const [bulkNoticeMessage, setBulkNoticeMessage] = useState('');
   const [isDispatchingBulkNotice, setIsDispatchingBulkNotice] = useState(false);
+
+  // Tab 2 Bulk Document Selection & Verification State
+  const [selectedKycDocIds, setSelectedKycDocIds] = useState<Set<string>>(new Set());
+  const [isBulkVerifyingDocs, setIsBulkVerifyingDocs] = useState(false);
+  const [isConfirmVerifyAllOpen, setIsConfirmVerifyAllOpen] = useState(false);
+  const [isVerifyingSingleDoc, setIsVerifyingSingleDoc] = useState(false);
 
   // Sync dark theme class for consistent Coordinator Desk contrast
   useEffect(() => {
@@ -255,6 +262,8 @@ export default function AdminPage() {
     setCrmPriority(normalizedPriority);
     setZoomLevel(100);
     setRotationAngle(0);
+    setSelectedKycDocIds(new Set());
+    setIsConfirmVerifyAllOpen(false);
 
     if (typeof window !== 'undefined' && sessionStorage.getItem('dmrec_admin_dispatch_open_candidate') === activeCandidate.id) {
       setIsDispatchModalOpen(true);
@@ -311,6 +320,57 @@ export default function AdminPage() {
   const dispatchedDocs = activeCandidate.documents.filter(
     (d) => d.category === 'admin_dispatched' || d.isDispatchedByAdmin
   );
+  const pendingKycDocs = candidateKycDocs.filter(
+    (d) => !['verified', 'approved'].includes(String(d.status || '').trim().toLowerCase())
+  );
+  const allPendingDocsSelected =
+    pendingKycDocs.length > 0 && pendingKycDocs.every((d) => selectedKycDocIds.has(d.id));
+
+  const toggleSelectKycDoc = (docId: string) => {
+    setSelectedKycDocIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(docId)) next.delete(docId);
+      else next.add(docId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllPendingKycDocs = () => {
+    if (allPendingDocsSelected) {
+      setSelectedKycDocIds(new Set());
+    } else {
+      setSelectedKycDocIds(new Set(pendingKycDocs.map((d) => d.id)));
+    }
+  };
+
+  const handleBulkApproveSelectedDocs = async () => {
+    const ids = Array.from(selectedKycDocIds).filter((id) => candidateKycDocs.some((d) => d.id === id));
+    if (ids.length === 0 || isBulkVerifyingDocs) return;
+    setIsBulkVerifyingDocs(true);
+    try {
+      const res = await bulkVerifyDocuments(activeCandidate.id, ids, user.name);
+      if (res.verifiedCount > 0) {
+        setSelectedKycDocIds(new Set());
+      }
+    } finally {
+      setIsBulkVerifyingDocs(false);
+    }
+  };
+
+  const handleVerifyAllPendingDocs = async () => {
+    const ids = pendingKycDocs.map((d) => d.id);
+    if (ids.length === 0 || isBulkVerifyingDocs) return;
+    setIsBulkVerifyingDocs(true);
+    try {
+      const res = await bulkVerifyDocuments(activeCandidate.id, ids, user.name);
+      if (res.verifiedCount > 0) {
+        setSelectedKycDocIds(new Set());
+        setIsConfirmVerifyAllOpen(false);
+      }
+    } finally {
+      setIsBulkVerifyingDocs(false);
+    }
+  };
 
   // Active Document for Tab 2 Center Pane
   const activeDoc = candidateKycDocs.find((d) => d.id === selectedDocId) || candidateKycDocs[0];
@@ -526,63 +586,83 @@ export default function AdminPage() {
   };
 
   // Action Handlers
-  const handleApproveAccount = () => {
-    approveAccount(activeCandidate.id, sponsorCodeInput.trim(), caseOrderIdInput.trim(), user.name);
-    showToast(`Account approved and portal unlocked for ${activeCandidate.name}.`, 'success');
+  const handleApproveAccount = async () => {
+    const ok = await approveAccount(activeCandidate.id, sponsorCodeInput.trim(), caseOrderIdInput.trim(), user.name);
+    if (ok) {
+      showToast(`Account approved and portal unlocked for ${activeCandidate.name}.`, 'success');
+    }
   };
 
-  const handleRejectAccountSubmit = () => {
+  const handleRejectAccountSubmit = async () => {
     if (!accountRejectionReason.trim()) {
       showToast('Please provide a reason for registration rejection.', 'error');
       return;
     }
-    rejectAccount(activeCandidate.id, accountRejectionReason.trim(), user.name);
-    setIsRejectAccountModalOpen(false);
-    showToast(`Account rejected for ${activeCandidate.name}.`, 'info');
+    const ok = await rejectAccount(activeCandidate.id, accountRejectionReason.trim(), user.name);
+    if (ok) {
+      setIsRejectAccountModalOpen(false);
+      showToast(`Account rejected for ${activeCandidate.name}.`, 'info');
+    }
   };
 
-  const handleVerifyDocument = () => {
-    if (!activeDoc) return;
+  const handleVerifyDocument = async () => {
+    if (!activeDoc || isVerifyingSingleDoc) return;
+    const docId = activeDoc.id;
     const docTitle = activeDoc.title;
-    const emailPromise = verifyDocument(activeCandidate.id, activeDoc.id, user.name);
-    showToast(`Document "${docTitle}" marked as Verified.`, 'success');
-    void emailPromise.then((res) => {
+    setIsVerifyingSingleDoc(true);
+    try {
+      const res = await verifyDocument(activeCandidate.id, docId, user.name);
+      if (!res.verified) return;
+      setSelectedKycDocIds((prev) => {
+        if (!prev.has(docId)) return prev;
+        const next = new Set(prev);
+        next.delete(docId);
+        return next;
+      });
       if (res.emailSent) {
-        showToast(`Document "${docTitle}" approved & notification email sent.`, 'success');
+        showToast(`Document "${docTitle}" verified & notification email sent.`, 'success');
       } else {
         showToast(
-          `Document "${docTitle}" verified, but email notice failed (${res.emailError || 'email unavailable'}).`,
-          'warning'
+          `Document "${docTitle}" marked as Verified (email notice skipped: ${res.emailError || 'unavailable'}).`,
+          'success'
         );
       }
-    });
+    } finally {
+      setIsVerifyingSingleDoc(false);
+    }
   };
 
-  const handleRejectDocumentSubmit = () => {
+  const handleRejectDocumentSubmit = async () => {
     if (!activeDoc) return;
     const reason = rejectDocReason === 'custom' ? customRejectDocReason : rejectDocReason;
     if (!reason.trim()) {
       showToast('Please provide a rejection reason.', 'error');
       return;
     }
-    rejectDocument(activeCandidate.id, activeDoc.id, reason, user.name);
-    setIsRejectDocModalOpen(false);
-    showToast(`Document "${activeDoc.title}" rejected and flagged for re-upload.`, 'warning');
+    const ok = await rejectDocument(activeCandidate.id, activeDoc.id, reason, user.name);
+    if (ok) {
+      setIsRejectDocModalOpen(false);
+      showToast(`Document "${activeDoc.title}" rejected and flagged for re-upload.`, 'warning');
+    }
   };
 
-  const handleApproveKyc = () => {
-    approveKyc(activeCandidate.id, user.name);
-    showToast(`KYC clearance verified for ${activeCandidate.name}.`, 'success');
+  const handleApproveKyc = async () => {
+    const ok = await approveKyc(activeCandidate.id, user.name);
+    if (ok) {
+      showToast(`KYC clearance verified for ${activeCandidate.name}.`, 'success');
+    }
   };
 
-  const handleRejectKycSubmit = () => {
+  const handleRejectKycSubmit = async () => {
     if (!kycRejectionNote.trim()) {
       showToast('Please provide a KYC note.', 'error');
       return;
     }
-    rejectKyc(activeCandidate.id, kycRejectionNote.trim(), user.name);
-    setIsRejectKycModalOpen(false);
-    showToast(`KYC clearance flagged for correction.`, 'warning');
+    const ok = await rejectKyc(activeCandidate.id, kycRejectionNote.trim(), user.name);
+    if (ok) {
+      setIsRejectKycModalOpen(false);
+      showToast(`KYC clearance flagged for correction.`, 'warning');
+    }
   };
 
   const handleStageAdvance = () => {
@@ -864,24 +944,28 @@ Please log in to complete your KYC declaration and review official documents.`;
   };
 
   // Account Hold & Reactivation
-  const handleConfirmAccountHold = () => {
+  const handleConfirmAccountHold = async () => {
     if (!holdReason.trim()) {
       showToast('Please provide a reason for placing account on hold.', 'error');
       return;
     }
-    rejectAccount(activeCandidate.id, holdReason.trim(), user.name);
-    setIsHoldModalOpen(false);
-    showToast(`Account for ${activeCandidate.name} has been placed on Administrative Hold.`, 'warning');
+    const ok = await rejectAccount(activeCandidate.id, holdReason.trim(), user.name);
+    if (ok) {
+      setIsHoldModalOpen(false);
+      showToast(`Account for ${activeCandidate.name} has been placed on Administrative Hold.`, 'warning');
+    }
   };
 
-  const handleReactivateAccount = () => {
-    approveAccount(
+  const handleReactivateAccount = async () => {
+    const ok = await approveAccount(
       activeCandidate.id,
       activeCandidate.employer?.sponsorCode || '#944135',
       activeCandidate.siriCaseOrder?.caseOrderId || `SB6-${Math.floor(100000 + Math.random() * 900000)}-2026`,
       user.name
     );
-    showToast(`Account for ${activeCandidate.name} has been reactivated and unlocked.`, 'success');
+    if (ok) {
+      showToast(`Account for ${activeCandidate.name} has been reactivated and unlocked.`, 'success');
+    }
   };
 
   // Permanent Candidate Deletion
@@ -1700,7 +1784,7 @@ Please log in to complete your KYC declaration and review official documents.`;
               {/* TAB 2: CANDIDATE DOCUMENTS LIST */}
                     <div className="flex flex-col md:flex-row gap-4 items-start">
                       {/* Sub-pane A: Candidate Documents List */}
-                      <div className="w-full md:w-72 shrink-0 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 pr-0 md:pr-4 pb-4 md:pb-0">
+                      <div className="w-full md:w-80 shrink-0 space-y-2.5 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 pr-0 md:pr-4 pb-4 md:pb-0">
                         <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
                           <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                             Candidate KYC Files ({candidateKycDocs.length})
@@ -1714,9 +1798,87 @@ Please log in to complete your KYC declaration and review official documents.`;
                           </button>
                         </div>
 
+                        {/* Compact Bulk Select & Approve Action Bar */}
+                        {candidateKycDocs.length > 0 && (
+                          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={allPendingDocsSelected}
+                                  disabled={pendingKycDocs.length === 0 || isBulkVerifyingDocs}
+                                  onChange={toggleSelectAllPendingKycDocs}
+                                  className={`w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-emerald-600 cursor-pointer disabled:opacity-40 ${focusClass}`}
+                                />
+                                <span>Select All</span>
+                                {pendingKycDocs.length > 0 && (
+                                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                                    ({pendingKycDocs.length} pending)
+                                  </span>
+                                )}
+                              </label>
+
+                              {pendingKycDocs.length > 0 && !isConfirmVerifyAllOpen && (
+                                <button
+                                  type="button"
+                                  disabled={isBulkVerifyingDocs}
+                                  onClick={() => setIsConfirmVerifyAllOpen(true)}
+                                  className={`px-2.5 py-1 text-[11px] font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1 transition-colors disabled:opacity-50 ${focusClass}`}
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>Verify All Docs ({pendingKycDocs.length})</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {selectedKycDocIds.size > 0 && (
+                              <button
+                                type="button"
+                                disabled={isBulkVerifyingDocs}
+                                onClick={() => void handleBulkApproveSelectedDocs()}
+                                className={`w-full py-1.5 px-2.5 text-[11px] font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${focusClass}`}
+                              >
+                                <CheckCircle className="w-3.5 h-3.5" />
+                                <span>
+                                  {isBulkVerifyingDocs
+                                    ? 'Verifying Selected...'
+                                    : `Approve Selected (${selectedKycDocIds.size})`}
+                                </span>
+                              </button>
+                            )}
+
+                            {isConfirmVerifyAllOpen && (
+                              <div className="p-2 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                                <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                                  Verify all {pendingKycDocs.length} unverified candidate documents?
+                                </p>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBulkVerifyingDocs}
+                                    onClick={() => void handleVerifyAllPendingDocs()}
+                                    className={`flex-1 py-1 px-2 text-[11px] font-bold rounded-md bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 ${focusClass}`}
+                                  >
+                                    {isBulkVerifyingDocs ? 'Verifying...' : 'Confirm Verify All'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBulkVerifyingDocs}
+                                    onClick={() => setIsConfirmVerifyAllOpen(false)}
+                                    className={`py-1 px-2.5 text-[11px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 ${focusClass}`}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         <div className="space-y-1.5 max-h-[550px] overflow-y-auto pr-1 custom-scrollbar">
                           {candidateKycDocs.map((d) => {
                             const isDocActive = d.id === (activeDoc?.id || '');
+                            const isChecked = selectedKycDocIds.has(d.id);
                             return (
                               <div
                                 key={d.id}
@@ -1735,13 +1897,26 @@ Please log in to complete your KYC declaration and review official documents.`;
                                     : 'bg-slate-50/60 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                                 }`}
                               >
-                                <div className="flex items-start justify-between gap-1.5">
-                                  <div className="min-w-0">
-                                    <span className="font-bold text-xs text-slate-900 dark:text-white block truncate">
-                                      {d.title}
-                                    </span>
-                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">
-                                      {d.docId} &middot; {d.authority}
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      aria-label={`Select ${d.title}`}
+                                      onChange={() => {}}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleSelectKycDoc(d.id);
+                                      }}
+                                      className={`mt-0.5 w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 text-emerald-600 cursor-pointer shrink-0 ${focusClass}`}
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-bold text-xs text-slate-900 dark:text-white block truncate">
+                                        {d.title}
+                                      </span>
+                                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">
+                                        {d.docId} &middot; {d.authority}
+                                      </div>
                                     </div>
                                   </div>
                                   <span
@@ -1760,7 +1935,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                                 </div>
 
                                 {d.signatureDataUrl && (
-                                  <div className="mt-1.5 flex items-center gap-1 text-[9px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                  <div className="mt-1.5 pl-5 flex items-center gap-1 text-[9px] text-emerald-600 dark:text-emerald-400 font-medium">
                                     <CheckCircle className="w-3 h-3" />
                                     <span>Candidate Signed</span>
                                   </div>
@@ -1948,11 +2123,12 @@ Please log in to complete your KYC declaration and review official documents.`;
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={handleVerifyDocument}
-                                  className={`px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors ${focusClass}`}
+                                  disabled={isVerifyingSingleDoc || isBulkVerifyingDocs}
+                                  onClick={() => void handleVerifyDocument()}
+                                  className={`px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50 ${focusClass}`}
                                 >
                                   <Check className="w-3.5 h-3.5" />
-                                  <span>Verify Document</span>
+                                  <span>{isVerifyingSingleDoc ? 'Verifying...' : 'Verify Document'}</span>
                                 </button>
                               </div>
                             </div>
@@ -2382,24 +2558,24 @@ Please log in to complete your KYC declaration and review official documents.`;
         onClose={() => setIsLightboxOpen(false)}
         document={activeDoc}
         candidate={activeCandidate}
-        onVerify={(docId) => {
+        onVerify={async (docId) => {
           const docTitle = activeCandidate.documents.find((d) => d.id === docId)?.title || activeDoc?.title || 'Document';
-          const emailPromise = verifyDocument(activeCandidate.id, docId, user.name);
-          showToast(`Document "${docTitle}" marked as Verified.`, 'success');
-          void emailPromise.then((res) => {
-            if (res.emailSent) {
-              showToast(`Document "${docTitle}" approved & notification email sent.`, 'success');
-            } else {
-              showToast(
-                `Document "${docTitle}" verified, but email notice failed (${res.emailError || 'email unavailable'}).`,
-                'warning'
-              );
-            }
-          });
+          const res = await verifyDocument(activeCandidate.id, docId, user.name);
+          if (!res.verified) return;
+          if (res.emailSent) {
+            showToast(`Document "${docTitle}" verified & notification email sent.`, 'success');
+          } else {
+            showToast(
+              `Document "${docTitle}" marked as Verified (email notice skipped: ${res.emailError || 'unavailable'}).`,
+              'success'
+            );
+          }
         }}
-        onReject={(docId, reason) => {
-          rejectDocument(activeCandidate.id, docId, reason, user.name);
-          showToast(`Document rejected and flagged for re-upload.`, 'warning');
+        onReject={async (docId, reason) => {
+          const ok = await rejectDocument(activeCandidate.id, docId, reason, user.name);
+          if (ok) {
+            showToast(`Document rejected and flagged for re-upload.`, 'warning');
+          }
         }}
       />
 
