@@ -261,7 +261,7 @@ export const INITIAL_CANDIDATES: CandidateRecord[] = [
     kycStatus: 'pending',
     kycNote: '',
     employer: {
-      name: 'Denbar & Denmark Seasonal Agricultural Scheme',
+      name: 'Denmark Seasonal Agricultural Scheme',
       cvr: '38291044',
       sponsorCode: '#944135',
       address: 'Havnegade 42, 5000 Odense C, Denmark',
@@ -269,15 +269,9 @@ export const INITIAL_CANDIDATES: CandidateRecord[] = [
       monthlySalary: 'DKK 35,705.00',
       workingHours: '37 Hours/Week',
     },
-    denbarAccount: {
-      amount: '€900.00',
-      status: 'Funds Awaiting Approval',
-      vfsFee: 'Fully Sponsored',
-      linkedTo: 'Pending Setup',
-    },
     actionRequired: {
-      facialTime: '10:00 AM',
-      subscription: 'Verified',
+      facialTime: '10:00 AM CET',
+      subscription: 'Active Case',
       task: 'Portal Verification',
     },
     quickActions: {
@@ -409,7 +403,7 @@ export const INITIAL_CANDIDATES: CandidateRecord[] = [
         uploadedAt: '2026-10-22T10:00:00Z',
         status: 'verified',
         verificationHash: 'SHA256:5c82de19ff41...7710',
-        body: 'Official Employer Sponsorship Attestation under Danish Sponsor Code #944135. Confirms approved placement, accommodation assistance, and full sponsorship of VFS fees (€900.00) for candidate Nokha Nath Adhikari.',
+        body: 'Official Employer Sponsorship Attestation under Danish Sponsor Code #944135. Confirms approved placement and accommodation assistance for candidate Nokha Nath Adhikari.',
       },
       {
         id: 'doc_nokha_5',

@@ -1,9 +1,12 @@
 'use client';
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { usePathname } from 'next/navigation';
+import type { RealtimeChannel, RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 import {
   CandidateRecord,
   DocumentRecord,
+  DocumentStatus,
   StageNumber,
   KycStatus,
   AccountStatus,
@@ -25,6 +28,7 @@ import {
   SchemeType,
 } from '@/types';
 import { prepareUploadFile } from '@/utils/imageCompression';
+import { useToast } from '@/context/ToastContext';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import {
   buildCandidateStoragePath,
@@ -137,8 +141,63 @@ interface PortalStoreContextType {
 
 const PortalStoreContext = createContext<PortalStoreContextType | undefined>(undefined);
 
-type CandidateRow = Record<string, any>;
-type DocumentRow = Record<string, any>;
+interface DbCandidateRow {
+  id: string;
+  email: string;
+  full_name?: string | null;
+  role?: string | null;
+  account_status: AccountStatus;
+  kyc_status: KycStatus;
+  kyc_note?: string | null;
+  avatar_url?: string | null;
+  current_stage?: number | null;
+  passport_number?: string | null;
+  passport_expiry?: string | null;
+  dob?: string | null;
+  nationality?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  scheme?: SchemeType | null;
+  sponsor_code?: string | null;
+  case_order_id?: string | null;
+  employer_name?: string | null;
+  denbar_balance?: string | number | null;
+  subscription_status?: string | null;
+  gender?: string | null;
+  created_at?: string | null;
+}
+
+interface DbDocumentRow {
+  id: string;
+  candidate_id: string;
+  name: string;
+  category?: string | null;
+  direction?: string | null;
+  requires_signature?: boolean | null;
+  status: string;
+  rejection_reason?: string | null;
+  storage_path?: string | null;
+  signature_data?: string | null;
+  uploaded_at?: string | null;
+}
+
+interface DbNotificationRow {
+  id: string;
+  candidate_id: string;
+  created_at: string;
+  title: string;
+  message: string;
+  is_read?: boolean | null;
+}
+
+interface DbAuditLogRow {
+  id: string;
+  candidate_id: string;
+  created_at: string;
+  actor: string;
+  action: string;
+  details: string;
+}
 
 const serializeKycNote = (candidate: CandidateRecord) => JSON.stringify({
   schema: 'siri_kyc_v1',
@@ -303,123 +362,149 @@ const persistCandidateDiff = async (previous: CandidateRecord | undefined, candi
   }
 };
 
-const mapCandidateRow = async (
-  row: CandidateRow,
-  documents: DocumentRow[],
-  notifications: CandidateRow[],
-  auditLogs: CandidateRow[]
-): Promise<CandidateRecord> => {
-  const template = INITIAL_CANDIDATES.find((candidate) => candidate.email.toLowerCase() === String(row.email).toLowerCase());
-  const base = template || INITIAL_CANDIDATES[row.scheme === 'seasonal_agriculture' ? 1 : 0];
-  const mappedDocuments = await Promise.all(
-    documents.map(async (document) => {
-      const source = base.documents.find((item) =>
-        (item.title || item.name || '').toLowerCase() === String(document.name || '').toLowerCase()
-      );
-      const storagePath = document.storage_path as string | null;
-      const fileUrl = storagePath ? await getSignedDocumentUrl(storagePath) : source?.fileUrl;
-      let signatureDataUrl: string | undefined;
-      let transactionDetails: ServiceFeeTransaction | undefined;
-      let workflowMeta: DispatchedWorkflowMeta | undefined;
-      if (typeof document.signature_data === 'string' && document.signature_data) {
-        try {
-          const parsed = JSON.parse(document.signature_data);
-          if (parsed && typeof parsed === 'object' && parsed.schema === 'dispatched_workflow_v1') {
-            workflowMeta = parsed as DispatchedWorkflowMeta;
-          } else if (parsed && typeof parsed === 'object' && 'transactionId' in parsed) {
-            transactionDetails = parsed as ServiceFeeTransaction;
-          } else {
-            signatureDataUrl = document.signature_data;
-          }
-        } catch {
-          signatureDataUrl = document.signature_data;
-        }
-      }
-      const signedFileUrl = workflowMeta?.signedStoragePath
-        ? await getSignedDocumentUrl(workflowMeta.signedStoragePath)
-        : undefined;
-      const receiptFileUrl = workflowMeta?.receiptStoragePath
-        ? await getSignedDocumentUrl(workflowMeta.receiptStoragePath)
-        : undefined;
-      const derivedWorkflowStatus: DispatchedWorkflowStatus | undefined = workflowMeta?.workflowStatus
-        ? workflowMeta.workflowStatus
-        : document.category === 'admin_dispatched'
-        ? document.status === 'verified'
-          ? 'approved'
-          : document.status === 'signed_pending_review'
-          ? 'signed'
-          : document.status === 'rejected'
-          ? 'rejected'
-          : 'dispatched'
-        : undefined;
-      const derivedOfficialFiles: StoredFileAttachment[] | undefined =
-        workflowMeta?.officialFiles && workflowMeta.officialFiles.length > 0
-          ? workflowMeta.officialFiles
-          : storagePath
-          ? [
-              {
-                name:
-                  storagePath.split('/').pop()?.replace(/^(?:dispatched_)?\d+(?:_\d+)?_/, '') ||
-                  source?.filename ||
-                  document.name,
-                storagePath,
-              },
-            ]
-          : undefined;
-      const derivedSignedFiles: StoredFileAttachment[] | undefined =
-        workflowMeta?.signedFiles && workflowMeta.signedFiles.length > 0
-          ? workflowMeta.signedFiles
-          : workflowMeta?.signedStoragePath
-          ? [
-              {
-                name:
-                  workflowMeta.signedStoragePath
-                    .split('/')
-                    .pop()
-                    ?.replace(/^(?:signed_)?\d+(?:_\d+)?_/, '') || 'Signed Document',
-                storagePath: workflowMeta.signedStoragePath,
-              },
-            ]
-          : undefined;
-      return {
-        ...(source || {}),
-        id: document.id,
-        key: source?.key || String(document.category || 'document').toLowerCase().replace(/[^a-z0-9]+/g, '_'),
-        title: document.name,
-        name: document.name,
-        filename:
-          derivedOfficialFiles?.[0]?.name ||
-          storagePath?.split('/').pop()?.replace(/^\d+_/, '') ||
-          source?.filename ||
-          document.name,
-        category: document.category || source?.category || 'General',
-        date: source?.date || new Date(document.uploaded_at || Date.now()).toLocaleDateString('en-GB'),
-        uploadedAt: document.uploaded_at || source?.uploadedAt,
-        status: toUiDocumentStatus(document.status),
-        rejectionReason: document.rejection_reason || undefined,
-        fileUrl,
-        storagePath: storagePath || undefined,
-        officialFiles: derivedOfficialFiles,
-        fileData: undefined,
-        isCandidateUpload: document.direction === 'candidate_upload',
-        isDispatchedByAdmin: document.direction === 'admin_dispatched' || document.category === 'admin_dispatched',
-        requiresSignature: Boolean(document.requires_signature),
-        signatureDataUrl,
-        transactionDetails,
-        purpose: workflowMeta?.purpose,
-        paymentAmount: workflowMeta?.paymentAmount ?? null,
-        signedStoragePath: workflowMeta?.signedStoragePath || derivedSignedFiles?.[0]?.storagePath,
-        signedFileUrl,
-        signedFiles: derivedSignedFiles,
-        receiptStoragePath: workflowMeta?.receiptStoragePath,
-        receiptFileUrl,
-        transactionRef: workflowMeta?.transactionRef,
-        workflowStatus: derivedWorkflowStatus,
-        workflowMeta,
-        body: workflowMeta?.purpose || source?.body || `Submitted document: ${document.name}.`,
-      } as DocumentRecord;
-    })
+const getBaseTemplateForCandidate = (email?: string, scheme?: string | null): CandidateRecord => {
+  const template = email
+    ? INITIAL_CANDIDATES.find((candidate) => candidate.email.toLowerCase() === String(email).toLowerCase())
+    : undefined;
+  return template || INITIAL_CANDIDATES[scheme === 'seasonal_agriculture' ? 1 : 0];
+};
+
+const mapNotificationRow = (item: DbNotificationRow): NotificationItem => ({
+  id: item.id,
+  timestamp: item.created_at,
+  title: item.title,
+  message: item.message,
+  read: Boolean(item.is_read),
+  type: 'info',
+});
+
+const mapAuditLogRow = (item: DbAuditLogRow): AuditLogEntry => ({
+  id: item.id,
+  timestamp: item.created_at,
+  actor: item.actor,
+  action: item.action,
+  details: item.details,
+});
+
+const mapSingleDocumentRow = async (
+  document: DbDocumentRow,
+  base: CandidateRecord
+): Promise<DocumentRecord> => {
+  const source = base.documents.find((item) =>
+    (item.title || item.name || '').toLowerCase() === String(document.name || '').toLowerCase()
   );
+  const storagePath = document.storage_path || null;
+  const fileUrl = storagePath ? await getSignedDocumentUrl(storagePath) : source?.fileUrl;
+  let signatureDataUrl: string | undefined;
+  let transactionDetails: ServiceFeeTransaction | undefined;
+  let workflowMeta: DispatchedWorkflowMeta | undefined;
+  if (typeof document.signature_data === 'string' && document.signature_data) {
+    try {
+      const parsed = JSON.parse(document.signature_data);
+      if (parsed && typeof parsed === 'object' && parsed.schema === 'dispatched_workflow_v1') {
+        workflowMeta = parsed as DispatchedWorkflowMeta;
+      } else if (parsed && typeof parsed === 'object' && 'transactionId' in parsed) {
+        transactionDetails = parsed as ServiceFeeTransaction;
+      } else {
+        signatureDataUrl = document.signature_data;
+      }
+    } catch {
+      signatureDataUrl = document.signature_data;
+    }
+  }
+  const signedFileUrl = workflowMeta?.signedStoragePath
+    ? await getSignedDocumentUrl(workflowMeta.signedStoragePath)
+    : undefined;
+  const receiptFileUrl = workflowMeta?.receiptStoragePath
+    ? await getSignedDocumentUrl(workflowMeta.receiptStoragePath)
+    : undefined;
+  const derivedWorkflowStatus: DispatchedWorkflowStatus | undefined = workflowMeta?.workflowStatus
+    ? workflowMeta.workflowStatus
+    : document.category === 'admin_dispatched'
+    ? document.status === 'verified'
+      ? 'approved'
+      : document.status === 'signed_pending_review'
+      ? 'signed'
+      : document.status === 'rejected'
+      ? 'rejected'
+      : 'dispatched'
+    : undefined;
+  const derivedOfficialFiles: StoredFileAttachment[] | undefined =
+    workflowMeta?.officialFiles && workflowMeta.officialFiles.length > 0
+      ? workflowMeta.officialFiles
+      : storagePath
+      ? [
+          {
+            name:
+              storagePath.split('/').pop()?.replace(/^(?:dispatched_)?\d+(?:_\d+)?_/, '') ||
+              source?.filename ||
+              document.name,
+            storagePath,
+          },
+        ]
+      : undefined;
+  const derivedSignedFiles: StoredFileAttachment[] | undefined =
+    workflowMeta?.signedFiles && workflowMeta.signedFiles.length > 0
+      ? workflowMeta.signedFiles
+      : workflowMeta?.signedStoragePath
+      ? [
+          {
+            name:
+              workflowMeta.signedStoragePath
+                .split('/')
+                .pop()
+                ?.replace(/^(?:signed_)?\d+(?:_\d+)?_/, '') || 'Signed Document',
+            storagePath: workflowMeta.signedStoragePath,
+          },
+        ]
+      : undefined;
+  return {
+    ...(source || {}),
+    id: document.id,
+    key: source?.key || String(document.category || 'document').toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+    title: document.name,
+    name: document.name,
+    filename:
+      derivedOfficialFiles?.[0]?.name ||
+      storagePath?.split('/').pop()?.replace(/^\d+_/, '') ||
+      source?.filename ||
+      document.name,
+    category: document.category || source?.category || 'General',
+    date: source?.date || new Date(document.uploaded_at || Date.now()).toLocaleDateString('en-GB'),
+    uploadedAt: document.uploaded_at || source?.uploadedAt,
+    status: toUiDocumentStatus(document.status),
+    rejectionReason: document.rejection_reason || undefined,
+    fileUrl,
+    storagePath: storagePath || undefined,
+    officialFiles: derivedOfficialFiles,
+    fileData: undefined,
+    isCandidateUpload: document.direction === 'candidate_upload',
+    isDispatchedByAdmin: document.direction === 'admin_dispatched' || document.category === 'admin_dispatched',
+    requiresSignature: Boolean(document.requires_signature),
+    signatureDataUrl,
+    transactionDetails,
+    purpose: workflowMeta?.purpose,
+    paymentAmount: workflowMeta?.paymentAmount ?? null,
+    signedStoragePath: workflowMeta?.signedStoragePath || derivedSignedFiles?.[0]?.storagePath,
+    signedFileUrl,
+    signedFiles: derivedSignedFiles,
+    receiptStoragePath: workflowMeta?.receiptStoragePath,
+    receiptFileUrl,
+    transactionRef: workflowMeta?.transactionRef,
+    workflowStatus: derivedWorkflowStatus,
+    workflowMeta,
+    body: workflowMeta?.purpose || source?.body || `Submitted document: ${document.name}.`,
+  } as DocumentRecord;
+};
+
+const mapCandidateRow = async (
+  row: DbCandidateRow,
+  documents: DbDocumentRow[],
+  notifications: DbNotificationRow[],
+  auditLogs: DbAuditLogRow[]
+): Promise<CandidateRecord> => {
+  const base = getBaseTemplateForCandidate(row.email, row.scheme);
+  const mappedDocuments = await Promise.all(documents.map((document) => mapSingleDocumentRow(document, base)));
 
   const stage = Math.min(6, Math.max(1, Number(row.current_stage) || 1)) as StageNumber;
   const kycData = parseKycNote(row.kyc_note);
@@ -495,31 +580,31 @@ const mapCandidateRow = async (
     checklist,
     signatureDataUrl,
     signatureTimestamp: signatureLog?.created_at || base.signatureTimestamp,
-    notifications: notifications.map((item) => ({
-      id: item.id,
-      timestamp: item.created_at,
-      title: item.title,
-      message: item.message,
-      read: Boolean(item.is_read),
-      type: 'info' as const,
-    })),
-    auditLog: auditLogs.map((item) => ({
-      id: item.id,
-      timestamp: item.created_at,
-      actor: item.actor,
-      action: item.action,
-      details: item.details,
-    })),
+    notifications: notifications.filter((item) => !String(item.title || '').startsWith('crm:')).map(mapNotificationRow),
+    auditLog: auditLogs.map(mapAuditLogRow),
   };
 };
 
 export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { showToast } = useToast();
+  const pathname = usePathname();
+  const isAdminRoute = pathname === '/admin' || pathname === '/admin/';
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
   const [adminCrmMetadata, setAdminCrmMetadata] = useState<Record<string, AdminCrmMetadata>>({});
   const candidatesRef = useRef<CandidateRecord[]>([]);
   const lastAuthUserIdRef = useRef<string | null>(null);
+  const [authUserId, setAuthUserId] = useState<string | null>(null);
+  const isAdminRouteRef = useRef<boolean>(isAdminRoute);
+  const activeMutationsRef = useRef<number>(0);
+  const deletedDocIdsRef = useRef<Set<string>>(new Set());
+  const lastSecondaryRefreshAtRef = useRef<number>(0);
+  const secondaryRefreshInFlightRef = useRef<Promise<void> | null>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string>('');
   const [isInitialized, setIsInitialized] = useState(false);
+
+  useEffect(() => {
+    isAdminRouteRef.current = isAdminRoute;
+  }, [isAdminRoute]);
 
   const refreshStore = useCallback(async () => {
     try {
@@ -576,7 +661,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         : await supabase.from('candidates').select('*').eq('id', authData.user.id).eq('role', 'candidate');
       if (candidatesError) throw candidatesError;
 
-      const rows = candidateRows || [];
+      const rows = (candidateRows || []) as DbCandidateRow[];
       const candidateIds = rows.map((row) => row.id);
       if (!candidateIds.length) {
         candidatesRef.current = [];
@@ -594,12 +679,17 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (notificationResult.error) throw notificationResult.error;
       if (auditResult.error) throw auditResult.error;
 
+      const docRows = (documentResult.data || []) as DbDocumentRow[];
+      const notifRows = (notificationResult.data || []) as DbNotificationRow[];
+      const auditRows = (auditResult.data || []) as DbAuditLogRow[];
+
       const hydrated = await Promise.all(rows.map((row) => mapCandidateRow(
         row,
-        (documentResult.data || []).filter((item) => item.candidate_id === row.id),
-        (notificationResult.data || []).filter((item) => item.candidate_id === row.id),
-        (auditResult.data || []).filter((item) => item.candidate_id === row.id)
+        docRows.filter((item) => item.candidate_id === row.id && !deletedDocIdsRef.current.has(item.id)),
+        notifRows.filter((item) => item.candidate_id === row.id),
+        auditRows.filter((item) => item.candidate_id === row.id)
       )));
+      lastSecondaryRefreshAtRef.current = Date.now();
       candidatesRef.current = hydrated;
       setCandidates(hydrated);
       setSelectedCandidateId((selectedId) => hydrated.some((candidate) => candidate.id === selectedId)
@@ -618,11 +708,113 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, []);
 
+  // Lightweight background refresh of dossier_documents, notifications, and audit_logs (throttled max once per 20s)
+  const refreshSecondaryTables = useCallback(async (force = false): Promise<void> => {
+    const currentUserId = lastAuthUserIdRef.current;
+    if (!currentUserId || activeMutationsRef.current > 0) return;
+
+    const now = Date.now();
+    if (!force && now - lastSecondaryRefreshAtRef.current < 20_000) return;
+    if (secondaryRefreshInFlightRef.current) return secondaryRefreshInFlightRef.current;
+
+    const run = (async () => {
+      const currentCandidates = candidatesRef.current;
+      if (!currentCandidates.length) {
+        await refreshStore();
+        return;
+      }
+
+      lastSecondaryRefreshAtRef.current = Date.now();
+      const candidateIds = currentCandidates.map((c) => c.id);
+      const notifCandidateIds = Array.from(new Set([...candidateIds, currentUserId]));
+
+      try {
+        const [documentResult, notificationResult, auditResult] = await Promise.all([
+          supabase.from('dossier_documents').select('*').in('candidate_id', candidateIds),
+          supabase
+            .from('notifications')
+            .select('*')
+            .in('candidate_id', notifCandidateIds)
+            .order('created_at', { ascending: false }),
+          supabase
+            .from('audit_logs')
+            .select('*')
+            .in('candidate_id', candidateIds)
+            .order('created_at', { ascending: false }),
+        ]);
+
+        if (documentResult.error || notificationResult.error || auditResult.error) return;
+        if (activeMutationsRef.current > 0) return;
+
+        const docRows = (documentResult.data || []) as DbDocumentRow[];
+        const notifRows = (notificationResult.data || []) as DbNotificationRow[];
+        const auditRows = (auditResult.data || []) as DbAuditLogRow[];
+
+        if (isAdminRouteRef.current) {
+          const crmMetadata = Object.fromEntries(
+            notifRows
+              .filter((row) => row.candidate_id === currentUserId && String(row.title || '').startsWith('crm:'))
+              .flatMap((row) => {
+                try {
+                  return [[row.title.slice(4), JSON.parse(row.message) as AdminCrmMetadata]];
+                } catch {
+                  return [];
+                }
+              })
+          );
+          setAdminCrmMetadata(crmMetadata);
+        }
+
+        const updatedCandidates = await Promise.all(
+          currentCandidates.map(async (candidate) => {
+            const base = getBaseTemplateForCandidate(candidate.email, candidate.schemeType);
+            const candDocs = docRows.filter(
+              (item) => item.candidate_id === candidate.id && !deletedDocIdsRef.current.has(item.id)
+            );
+            const mappedDocs = await Promise.all(candDocs.map((docRow) => mapSingleDocumentRow(docRow, base)));
+            const mappedNotifs = notifRows
+              .filter((item) => item.candidate_id === candidate.id && !String(item.title || '').startsWith('crm:'))
+              .map(mapNotificationRow);
+            const mappedAudits = auditRows
+              .filter((item) => item.candidate_id === candidate.id)
+              .map(mapAuditLogRow);
+            return {
+              ...candidate,
+              documents: mappedDocs,
+              notifications: mappedNotifs,
+              auditLog: mappedAudits,
+            };
+          })
+        );
+
+        if (activeMutationsRef.current > 0) return;
+        candidatesRef.current = updatedCandidates;
+        setCandidates(updatedCandidates);
+      } catch (err) {
+        console.warn('Background secondary table refresh skipped:', err);
+      }
+    })().finally(() => {
+      secondaryRefreshInFlightRef.current = null;
+    });
+
+    secondaryRefreshInFlightRef.current = run;
+    return run;
+  }, [refreshStore]);
+
+  // Auth initialization & state listener (never unmounts workspace on token refresh / tab switch)
   useEffect(() => {
     void refreshStore();
+
+    void supabase.auth.getSession().then(({ data }) => {
+      const uid = data.session?.user?.id || null;
+      lastAuthUserIdRef.current = uid;
+      setAuthUserId(uid);
+    });
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT' || !session?.user?.id) {
         lastAuthUserIdRef.current = null;
+        setAuthUserId(null);
         candidatesRef.current = [];
         setAdminCrmMetadata({});
         setCandidates([]);
@@ -639,22 +831,240 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
       lastAuthUserIdRef.current = session.user.id;
+      setAuthUserId(session.user.id);
       queueMicrotask(() => void refreshStore());
     });
-    let realtimeChannel = supabase.channel(`portal-sync-${Math.random().toString(36).slice(2)}`);
-    for (const table of ['candidates', 'dossier_documents', 'notifications', 'audit_logs']) {
-      realtimeChannel = realtimeChannel.on('postgres_changes', {
-        event: '*',
-        schema: 'public',
-        table,
-      }, () => queueMicrotask(() => void refreshStore()));
-    }
-    realtimeChannel.subscribe();
+
     return () => {
       subscription.unsubscribe();
-      void realtimeChannel.unsubscribe();
     };
   }, [refreshStore]);
+
+  // Route-scoped Supabase Realtime subscriptions
+  useEffect(() => {
+    if (!authUserId) return;
+
+    let isCancelled = false;
+
+    const handleDocumentRealtime = async (payload: RealtimePostgresChangesPayload<DbDocumentRow>) => {
+      if (isCancelled || activeMutationsRef.current > 0) return;
+
+      if (payload.eventType === 'DELETE') {
+        const oldRow = payload.old as Partial<DbDocumentRow> | null;
+        const deletedId = typeof oldRow?.id === 'string' ? oldRow.id : undefined;
+        if (!deletedId) {
+          void refreshSecondaryTables(true);
+          return;
+        }
+        const nextCandidates = candidatesRef.current.map((candidate) => ({
+          ...candidate,
+          documents: candidate.documents.filter((doc) => doc.id !== deletedId),
+        }));
+        candidatesRef.current = nextCandidates;
+        setCandidates(nextCandidates);
+        return;
+      }
+
+      const newRow = payload.new as DbDocumentRow | null;
+      if (!newRow?.id || !newRow?.candidate_id || deletedDocIdsRef.current.has(newRow.id)) return;
+
+      const targetCandidate = candidatesRef.current.find((c) => c.id === newRow.candidate_id);
+      if (!targetCandidate) {
+        if (isAdminRoute) void refreshStore();
+        return;
+      }
+
+      const base = getBaseTemplateForCandidate(targetCandidate.email, targetCandidate.schemeType);
+      const mappedDoc = await mapSingleDocumentRow(newRow, base);
+      if (isCancelled || activeMutationsRef.current > 0 || deletedDocIdsRef.current.has(newRow.id)) return;
+
+      setCandidates((prev) => {
+        const next = prev.map((candidate) => {
+          if (candidate.id !== newRow.candidate_id) return candidate;
+          const exists = candidate.documents.some((d) => d.id === mappedDoc.id);
+          return {
+            ...candidate,
+            documents: exists
+              ? candidate.documents.map((d) => (d.id === mappedDoc.id ? mappedDoc : d))
+              : [mappedDoc, ...candidate.documents],
+          };
+        });
+        candidatesRef.current = next;
+        return next;
+      });
+    };
+
+    const handleNotificationRealtime = (payload: RealtimePostgresChangesPayload<DbNotificationRow>) => {
+      if (isCancelled || activeMutationsRef.current > 0) return;
+
+      if (payload.eventType === 'DELETE') {
+        const oldRow = payload.old as Partial<DbNotificationRow> | null;
+        const deletedId = typeof oldRow?.id === 'string' ? oldRow.id : undefined;
+        if (!deletedId) {
+          void refreshSecondaryTables(true);
+          return;
+        }
+        setCandidates((prev) => {
+          const next = prev.map((candidate) => ({
+            ...candidate,
+            notifications: candidate.notifications.filter((n) => n.id !== deletedId),
+          }));
+          candidatesRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      const newRow = payload.new as DbNotificationRow | null;
+      if (!newRow?.id || !newRow?.candidate_id) return;
+
+      if (String(newRow.title || '').startsWith('crm:')) {
+        if (isAdminRoute && newRow.candidate_id === authUserId) {
+          try {
+            const parsed = JSON.parse(newRow.message) as AdminCrmMetadata;
+            setAdminCrmMetadata((prev) => ({
+              ...prev,
+              [newRow.title.slice(4)]: parsed,
+            }));
+          } catch {
+            // Ignore malformed CRM payload
+          }
+        }
+        return;
+      }
+
+      const targetExists = candidatesRef.current.some((c) => c.id === newRow.candidate_id);
+      if (!targetExists) {
+        if (isAdminRoute) void refreshStore();
+        return;
+      }
+
+      const mappedNotif = mapNotificationRow(newRow);
+      setCandidates((prev) => {
+        const next = prev.map((candidate) => {
+          if (candidate.id !== newRow.candidate_id) return candidate;
+          const merged = [mappedNotif, ...candidate.notifications.filter((n) => n.id !== mappedNotif.id)];
+          merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+          return {
+            ...candidate,
+            notifications: merged,
+          };
+        });
+        candidatesRef.current = next;
+        return next;
+      });
+    };
+
+    const handleAuditLogRealtime = (payload: RealtimePostgresChangesPayload<DbAuditLogRow>) => {
+      if (isCancelled || activeMutationsRef.current > 0) return;
+      const newRow = payload.new as DbAuditLogRow | null;
+      if (!newRow?.id || !newRow?.candidate_id) return;
+
+      const targetExists = candidatesRef.current.some((c) => c.id === newRow.candidate_id);
+      if (!targetExists) {
+        if (isAdminRoute) void refreshStore();
+        return;
+      }
+
+      const mappedAudit = mapAuditLogRow(newRow);
+      setCandidates((prev) => {
+        const next = prev.map((candidate) => {
+          if (candidate.id !== newRow.candidate_id) return candidate;
+          const merged = [mappedAudit, ...candidate.auditLog.filter((entry) => entry.id !== mappedAudit.id)];
+          merged.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+          return {
+            ...candidate,
+            auditLog: merged,
+          };
+        });
+        candidatesRef.current = next;
+        return next;
+      });
+    };
+
+    let channel: RealtimeChannel;
+    if (isAdminRoute) {
+      channel = supabase
+        .channel(`admin-realtime-${authUserId}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'dossier_documents' },
+          (payload: RealtimePostgresChangesPayload<DbDocumentRow>) => {
+            void handleDocumentRealtime(payload);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'notifications' },
+          (payload: RealtimePostgresChangesPayload<DbNotificationRow>) => {
+            handleNotificationRealtime(payload);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'audit_logs' },
+          (payload: RealtimePostgresChangesPayload<DbAuditLogRow>) => {
+            handleAuditLogRealtime(payload);
+          }
+        )
+        .subscribe();
+    } else {
+      channel = supabase
+        .channel(`portal-realtime-${authUserId}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'notifications', filter: `candidate_id=eq.${authUserId}` },
+          (payload: RealtimePostgresChangesPayload<DbNotificationRow>) => {
+            handleNotificationRealtime(payload);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'dossier_documents', filter: `candidate_id=eq.${authUserId}` },
+          (payload: RealtimePostgresChangesPayload<DbDocumentRow>) => {
+            void handleDocumentRealtime(payload);
+          }
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'candidates', filter: `id=eq.${authUserId}` },
+          () => {
+            if (activeMutationsRef.current === 0) {
+              queueMicrotask(() => void refreshStore());
+            }
+          }
+        )
+        .subscribe();
+    }
+
+    return () => {
+      isCancelled = true;
+      void supabase.removeChannel(channel);
+    };
+  }, [authUserId, isAdminRoute, refreshSecondaryTables, refreshStore]);
+
+  // Visibility & window focus refresh fallback (throttled max once every 20s)
+  useEffect(() => {
+    if (!authUserId) return;
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSecondaryTables(false);
+      }
+    };
+
+    const handleWindowFocus = () => {
+      void refreshSecondaryTables(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleWindowFocus);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, [authUserId, refreshSecondaryTables]);
 
   const saveToStorage = (updated: CandidateRecord[], propagateError = false): Promise<void> => {
     const previous = candidatesRef.current;
@@ -664,12 +1074,20 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const oldCandidate = previous.find((item) => item.id === candidate.id);
       return !oldCandidate || JSON.stringify(oldCandidate) !== JSON.stringify(candidate);
     });
+    activeMutationsRef.current += 1;
     return Promise.all(changed.map((candidate) => persistCandidateDiff(
       previous.find((item) => item.id === candidate.id),
       candidate
     ))).then(() => refreshStore()).catch((error) => {
+      // Optimistic rollback + user-facing error toast
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const message = error instanceof Error ? error.message : 'Unable to save portal changes to Supabase.';
       console.error('Unable to save portal changes to Supabase:', error);
+      showToast(message, 'error');
       if (propagateError) throw error;
+    }).finally(() => {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
     });
   };
 
@@ -986,7 +1404,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     if (!candidate || !receipt) throw new Error('No service-fee receipt is available to review.');
     if (!approved && !reason.trim()) throw new Error('Enter a reason for rejecting this receipt.');
 
-    const status = approved ? '€45 Paid & Verified' : '€45 Rejected (Action Required)';
+    const status = approved ? 'Verified' : 'Correction Required';
     const { error: documentError } = await supabase.from('dossier_documents').update({
       status: approved ? 'verified' : 'rejected',
       rejection_reason: approved ? null : reason.trim(),
@@ -1647,43 +2065,75 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       approvedAt: approved ? new Date().toISOString() : undefined,
     };
 
-    const { error: updateErr } = await supabase
-      .from('dossier_documents')
-      .update({
-        status: approved ? 'verified' : 'rejected',
-        rejection_reason: approved ? null : rejectionReason.trim(),
-        signature_data: JSON.stringify(updatedMeta),
-      })
-      .eq('id', docId)
-      .eq('candidate_id', candidateId);
-    if (updateErr) throw updateErr;
+    const previous = candidatesRef.current;
+    const optimistic = previous.map((c) =>
+      c.id === candidateId
+        ? {
+            ...c,
+            documents: c.documents.map((d) =>
+              d.id === docId
+                ? {
+                    ...d,
+                    status: (approved ? 'verified' : 'rejected') as DocumentStatus,
+                    workflowStatus: (approved ? 'approved' : 'rejected') as DispatchedWorkflowStatus,
+                    rejectionReason: approved ? undefined : rejectionReason.trim(),
+                    workflowMeta: updatedMeta,
+                  }
+                : d
+            ),
+          }
+        : c
+    );
+    candidatesRef.current = optimistic;
+    setCandidates(optimistic);
 
-    const notifTitle = approved
-      ? `Approved: ${targetDoc.title}`
-      : `Re-upload Requested: ${targetDoc.title}`;
-    const notifMessage = approved
-      ? `Your signed document${targetDoc.receiptStoragePath ? ' and payment receipt' : ''} for "${targetDoc.title}" have been approved by your coordinator.`
-      : `Coordinator requested correction for "${targetDoc.title}": ${rejectionReason.trim()}`;
+    activeMutationsRef.current += 1;
+    try {
+      const { error: updateErr } = await supabase
+        .from('dossier_documents')
+        .update({
+          status: approved ? 'verified' : 'rejected',
+          rejection_reason: approved ? null : rejectionReason.trim(),
+          signature_data: JSON.stringify(updatedMeta),
+        })
+        .eq('id', docId)
+        .eq('candidate_id', candidateId);
+      if (updateErr) throw updateErr;
 
-    const [{ error: notifErr }, { error: auditErr }] = await Promise.all([
-      supabase.from('notifications').insert({
-        candidate_id: candidateId,
-        title: notifTitle,
-        message: notifMessage,
-        is_read: false,
-      }),
-      supabase.from('audit_logs').insert({
-        candidate_id: candidateId,
-        actor,
-        action: approved
-          ? `Approved Signed Doc & Receipt: ${targetDoc.title}`
-          : `Requested Correction for Dispatched Doc: ${targetDoc.title}`,
-        details: approved ? 'Coordinator approved signed document and payment submission.' : `Reason: ${rejectionReason.trim()}`,
-      }),
-    ]);
-    if (notifErr) throw notifErr;
-    if (auditErr) throw auditErr;
-    await refreshStore();
+      const notifTitle = approved
+        ? `Approved: ${targetDoc.title}`
+        : `Re-upload Requested: ${targetDoc.title}`;
+      const notifMessage = approved
+        ? `Your signed document${targetDoc.receiptStoragePath ? ' and payment receipt' : ''} for "${targetDoc.title}" have been approved by your coordinator.`
+        : `Coordinator requested correction for "${targetDoc.title}": ${rejectionReason.trim()}`;
+
+      const [{ error: notifErr }, { error: auditErr }] = await Promise.all([
+        supabase.from('notifications').insert({
+          candidate_id: candidateId,
+          title: notifTitle,
+          message: notifMessage,
+          is_read: false,
+        }),
+        supabase.from('audit_logs').insert({
+          candidate_id: candidateId,
+          actor,
+          action: approved
+            ? `Approved Signed Doc & Receipt: ${targetDoc.title}`
+            : `Requested Correction for Dispatched Doc: ${targetDoc.title}`,
+          details: approved ? 'Coordinator approved signed document and payment submission.' : `Reason: ${rejectionReason.trim()}`,
+        }),
+      ]);
+      if (notifErr) throw notifErr;
+      if (auditErr) throw auditErr;
+      await refreshStore();
+    } catch (error) {
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      showToast(error instanceof Error ? error.message : 'Unable to save review decision.', 'error');
+      throw error;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
 
     const emailPromise = approved
       ? sendDocumentApprovedEmail(candidate, targetDoc.title, {
@@ -1750,32 +2200,52 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     }
 
-    const pathsList = Array.from(storagePaths).filter(Boolean);
-    if (pathsList.length > 0) {
-      const { error: removeStorageErr } = await supabase.storage
-        .from('dossier-documents')
-        .remove(pathsList);
-      if (removeStorageErr) {
-        console.warn('Non-fatal storage cleanup error during dispatch delete:', removeStorageErr.message);
+    const previous = candidatesRef.current;
+    const optimistic = previous.map((c) => ({
+      ...c,
+      documents: c.documents.filter((d) => d.id !== documentId),
+    }));
+    deletedDocIdsRef.current.add(documentId);
+    candidatesRef.current = optimistic;
+    setCandidates(optimistic);
+    activeMutationsRef.current += 1;
+
+    try {
+      const pathsList = Array.from(storagePaths).filter(Boolean);
+      if (pathsList.length > 0) {
+        const { error: removeStorageErr } = await supabase.storage
+          .from('dossier-documents')
+          .remove(pathsList);
+        if (removeStorageErr) {
+          console.warn('Non-fatal storage cleanup error during dispatch delete:', removeStorageErr.message);
+        }
       }
+
+      const { error: deleteErr } = await supabase
+        .from('dossier_documents')
+        .delete()
+        .eq('id', documentId);
+      if (deleteErr) throw deleteErr;
+
+      if (targetCandidateId) {
+        await supabase.from('audit_logs').insert({
+          candidate_id: targetCandidateId,
+          actor,
+          action: `Deleted / Revoked Dispatched Document: ${targetDoc?.title || documentId}`,
+          details: `Coordinator removed dispatched document and ${pathsList.length} attached storage file(s).`,
+        });
+      }
+
+      await refreshStore();
+    } catch (error) {
+      deletedDocIdsRef.current.delete(documentId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      showToast(error instanceof Error ? error.message : 'Unable to delete dispatched document.', 'error');
+      throw error;
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
     }
-
-    const { error: deleteErr } = await supabase
-      .from('dossier_documents')
-      .delete()
-      .eq('id', documentId);
-    if (deleteErr) throw deleteErr;
-
-    if (targetCandidateId) {
-      await supabase.from('audit_logs').insert({
-        candidate_id: targetCandidateId,
-        actor,
-        action: `Deleted / Revoked Dispatched Document: ${targetDoc?.title || documentId}`,
-        details: `Coordinator removed dispatched document and ${pathsList.length} attached storage file(s).`,
-      });
-    }
-
-    await refreshStore();
   };
 
   // Account Approval for Registration
@@ -2005,7 +2475,6 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
         return {
           ...c,
-          kycStatus: 'rejected' as KycStatus,
           documents: updatedDocs,
           notifications: [notif, ...c.notifications],
           auditLog: [log, ...c.auditLog],
@@ -2050,7 +2519,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
         return {
           ...c,
-          kycStatus: 'submitted' as KycStatus,
+          kycStatus: (c.kycStatus === 'verified' ? 'verified' : 'submitted') as KycStatus,
           documents: updatedDocs,
           auditLog: [log, ...c.auditLog],
         };
@@ -2532,7 +3001,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       kycNote: '',
       workExperienceSummary: data.workExperienceSummary,
       employer: {
-        name: isHerdsman ? 'AgroNord A/S' : 'Denbar & Denmark Seasonal Agricultural Scheme',
+        name: isHerdsman ? 'AgroNord A/S' : 'Denmark Seasonal Agricultural Scheme',
         cvr: '38291044',
         sponsorCode: data.sponsorCode || '#944135',
         address: 'Havnegade 42, 5000 Odense C, Denmark',
@@ -2592,7 +3061,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         scheme: isHerdsman
           ? 'Herdsmen & Farm Managers Scheme (SIRI Section 9a)'
           : 'Denmark Seasonal Agricultural Scheme',
-        statutoryFee: isHerdsman ? 'DKK 4,405.00' : '€900.00 Sponsored',
+        statutoryFee: isHerdsman ? 'DKK 4,405.00' : 'Sponsored Employer Filing',
         feeStatus: 'paid',
         caseRegistry: 'Danish Immigration Service · Copenhagen',
       },
@@ -2605,18 +3074,10 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         status: 'booked',
         googleMapsUrl: 'https://www.google.com/maps/search/?api=1&query=VFS+Global+Visa+Application+Centre',
       },
-      denbarAccount: !isHerdsman
-        ? {
-            amount: '€900.00',
-            status: 'Funds Awaiting Approval',
-            vfsFee: 'Fully Sponsored',
-            linkedTo: 'Pending Setup',
-          }
-        : undefined,
       actionRequired: !isHerdsman
         ? {
-            facialTime: '10:00 AM',
-            subscription: '€45 Pending',
+            facialTime: '10:00 AM CET',
+            subscription: 'Active Case',
             task: 'Portal Verification',
           }
         : undefined,
@@ -2624,7 +3085,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ? {
             zoomUrl: 'https://us05web.zoom.us/j/87248052434?pwd=BLjLLbOBFdg93bEHEkRTkIuZzc6QXY.1',
             supportEmail: 'verification@denmarkscheme.com',
-            subscriptionAmount: '€45',
+            subscriptionAmount: '',
           }
         : undefined,
       documents: initialDocs,

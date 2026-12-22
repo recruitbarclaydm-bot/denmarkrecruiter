@@ -1392,7 +1392,7 @@ export default function CandidatePortalPage() {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
+                  onClick={() => setActiveTab(tab.id as 'overview' | 'actions' | 'kyc' | 'documents' | 'appointments' | 'support')}
                   className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-xs font-bold transition-all ${
                     isActive
                       ? 'bg-emerald-700 text-white shadow-sm'

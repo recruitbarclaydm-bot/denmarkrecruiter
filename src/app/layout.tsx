@@ -1,13 +1,34 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { PortalStoreProvider } from '@/context/PortalStoreContext';
 import { AuthProvider } from '@/context/AuthContext';
 import { ToastProvider } from '@/context/ToastContext';
+import { PwaRegister } from '@/components/shared/PwaRegister';
+
+export const viewport: Viewport = {
+  themeColor: '#4f46e5',
+  width: 'device-width',
+  initialScale: 1,
+};
 
 export const metadata: Metadata = {
-  title: 'Danish Immigration & Candidate Portal · SIRI Denmark',
-  description: 'Official candidate immigration portal and caseworker console under the Danish Agency for International Recruitment and Integration (SIRI).',
+  title: 'DMREC Coordinator Desk & Candidate Portal · SIRI Denmark',
+  description:
+    'Private recruitment agency and employer coordination workspace for Denmark seasonal recruitment schemes.',
+  manifest: '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'DMREC Admin',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
+  },
 };
 
 export default function RootLayout({
@@ -29,7 +50,10 @@ export default function RootLayout({
         <ToastProvider>
           <LanguageProvider>
             <PortalStoreProvider>
-              <AuthProvider>{children}</AuthProvider>
+              <AuthProvider>
+                <PwaRegister />
+                {children}
+              </AuthProvider>
             </PortalStoreProvider>
           </LanguageProvider>
         </ToastProvider>

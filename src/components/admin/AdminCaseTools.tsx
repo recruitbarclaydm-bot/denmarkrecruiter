@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { CandidateRecord, DocumentRecord } from '@/types';
+import { AdminCrmMetadata, CandidateRecord, DocumentRecord } from '@/types';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useToast } from '@/context/ToastContext';
 import { getSignedDocumentUrl } from '@/lib/supabase';
@@ -55,8 +55,8 @@ const notificationPresets = {
 };
 
 const DISPATCH_REJECTION_CHIPS = [
-  'Signature missing on final page',
-  'Payment receipt unreadable or blurry',
+  'Signature missing on page 2',
+  'Payment receipt blurry',
   'Transaction reference does not match amount',
   'All 4 corners of document must be visible',
   'Wrong document uploaded',
@@ -158,7 +158,7 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
 
   // CRM
   const [coordinatorNotes, setCoordinatorNotes] = useState(adminCrmMetadata[candidate.id]?.notes || '');
-  const [priority, setPriority] = useState<string>(
+  const [priority, setPriority] = useState<AdminCrmMetadata['priority']>(
     adminCrmMetadata[candidate.id]?.priority || 'Normal'
   );
 
@@ -377,7 +377,7 @@ export const AdminCaseTools: React.FC<AdminCaseToolsProps> = ({
       () =>
         saveAdminCrmMetadata(candidate.id, {
           notes: coordinatorNotes.trim(),
-          priority: (priority as any) || 'Normal',
+          priority: priority || 'Normal',
         }),
       'Private caseworker CRM notes and priority saved.'
     );
@@ -468,8 +468,8 @@ Please log in to complete your KYC declaration and review official documents.`;
       {/* Tab 3: Dispatched Docs & Payments Center */}
       {showDispatched && (
         <div className="space-y-4">
-          <section className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/80 p-5 sm:p-6 shadow-sm space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-white/[0.08] pb-4">
+          <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <FileCheck className="w-4 h-4 text-emerald-500" />
@@ -483,7 +483,7 @@ Please log in to complete your KYC declaration and review official documents.`;
                 <button
                   type="button"
                   onClick={onOpenDispatchModal}
-                  className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 shrink-0 transition-colors"
+                  className="px-4 py-2 text-xs font-bold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm flex items-center gap-1.5 shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <Send className="w-3.5 h-3.5" />
                   <span>+ Dispatch Document / Request</span>
@@ -560,32 +560,34 @@ Please log in to complete your KYC declaration and review official documents.`;
                           {wfStatus === 'approved' && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>✅ Approved</span>
+                              <span>Approved</span>
                             </span>
                           )}
                           {wfStatus === 'signed' && (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500 text-white shadow-sm animate-pulse">
-                              <span>🟢 Signed &amp; Receipt Submitted — Review Now</span>
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-600 text-white shadow-sm">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Ready for Approval</span>
                             </span>
                           )}
                           {wfStatus === 'rejected' && (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
                               <XCircle className="w-3.5 h-3.5" />
-                              <span>❌ Re-upload Requested</span>
+                              <span>Rejected / Re-upload Requested</span>
                             </span>
                           )}
                           {wfStatus === 'dispatched' && (
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                               <Clock className="w-3.5 h-3.5" />
-                              <span>⏳ Awaiting Candidate</span>
+                              <span>Awaiting User</span>
                             </span>
                           )}
                           <button
                             type="button"
                             disabled={isWorking || deletingDocId === doc.id}
                             onClick={() => void handleDeleteDispatched(doc)}
+                            aria-label="Delete dispatched document"
                             title="Delete / Revoke Dispatch"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-200 dark:border-red-500/30 bg-red-50/70 hover:bg-red-100 dark:bg-red-950/30 dark:hover:bg-red-950/70 text-red-600 dark:text-red-400 text-[11px] font-bold transition-colors disabled:opacity-50"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-400 text-[11px] font-bold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{deletingDocId === doc.id ? 'Deleting...' : 'Delete Dispatch'}</span>
@@ -725,20 +727,20 @@ Please log in to complete your KYC declaration and review official documents.`;
                                 setRejectingDocId(rejectingDocId === doc.id ? null : doc.id);
                                 setRejectReasonText(DISPATCH_REJECTION_CHIPS[0]);
                               }}
-                              className="px-4 py-2 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center gap-1.5 transition-colors"
+                              className="px-4 py-2 text-xs font-bold rounded-xl border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
                             >
                               <AlertTriangle className="w-3.5 h-3.5" />
-                              <span>❌ Request Correction / Re-upload</span>
+                              <span>Request Correction / Re-upload</span>
                             </button>
 
                             <button
                               type="button"
                               disabled={isWorking}
                               onClick={() => handleApproveDispatched(doc)}
-                              className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                              className="px-4 py-2 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>✅ Approve Signed Doc &amp; Receipt</span>
+                              <span>Approve Signed Doc &amp; Payment</span>
                             </button>
                           </div>
 
@@ -1154,7 +1156,7 @@ Please log in to complete your KYC declaration and review official documents.`;
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
             <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
               Priority
-              <select value={priority} onChange={(e) => setPriority(e.target.value)} className={inputClass}>
+              <select value={priority} onChange={(e) => setPriority(e.target.value as AdminCrmMetadata['priority'])} className={inputClass}>
                 <option value="Normal">Normal</option>
                 <option value="High">High</option>
                 <option value="Urgent">Urgent</option>

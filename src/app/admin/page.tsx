@@ -6,9 +6,20 @@ import { useAuth } from '@/context/AuthContext';
 import { usePortalStore } from '@/context/PortalStoreContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/context/ToastContext';
-import { Header } from '@/components/shared/Header';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
-import { DispatchDocModal } from '@/components/admin/DispatchDocModal';
+import { DispatchDocumentModal } from '@/components/admin/DispatchDocumentModal';
+import { CandidateQueue, QueueFunnelKey } from '@/components/admin/CandidateQueue';
+import { DossierHeader } from '@/components/admin/DossierHeader';
+import { StageStepper } from '@/components/admin/StageStepper';
+import { ActivityDrawer } from '@/components/admin/ActivityDrawer';
+import { NotesDrawer, CrmPriorityOption } from '@/components/admin/NotesDrawer';
+import { MobileBottomNav } from '@/components/admin/MobileBottomNav';
+import {
+  getKycBadge,
+  candidateNeedsKyc,
+  candidateHasDocIssues,
+  candidateHasDocsPending,
+} from '@/lib/statusBadges';
 import { ManualRegisterModal } from '@/components/admin/ManualRegisterModal';
 import { AdminCaseTools } from '@/components/admin/AdminCaseTools';
 import { OfficialContractGeneratorModal } from '@/components/admin/OfficialContractGeneratorModal';
@@ -17,35 +28,25 @@ import { generateDocumentPdf } from '@/lib/pdfGenerator';
 import { seedDipakAndNokha } from '@/lib/cloudSeeder';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import { DocumentRecord, StageNumber, DocumentStatus, AccountStatus, KycStatus } from '@/types';
-import { findCountryByNameOrNationality } from '@/data/countryDialCodes';
 import JSZip from 'jszip';
 import { supabase, getSignedDocumentUrl } from '@/lib/supabase';
 import {
   Search,
-  Filter,
-  Globe,
   UserCheck,
-  ShieldCheck,
   ArrowRight,
-  ArrowLeft,
   CheckCircle,
   AlertTriangle,
-  Clock,
   FileText,
   Download,
   Eye,
-  Building2,
-  Calendar,
   ZoomIn,
   ZoomOut,
   RotateCw,
   Send,
   UserPlus,
-  MessageCircle,
   Check,
   X,
   RefreshCw,
-  PenTool,
   Lock,
   Unlock,
   AlertCircle,
@@ -53,27 +54,27 @@ import {
   DownloadCloud,
   Maximize2,
   Copy,
-  Printer,
-  ExternalLink,
-  DollarSign,
-  Video,
   Trash2,
   Key,
-  Archive,
   ShieldAlert,
   PauseCircle,
   PlayCircle,
-  Package,
-  Star,
+  Menu,
+  Sun,
+  Moon,
+  LogOut,
+  StickyNote,
   X as CloseIcon,
 } from 'lucide-react';
 
-type FunnelKey = 'all' | 'pending' | 'documents' | 'dispatched' | 'stage4' | 'stage56';
 type AdminTab = 'overview' | 'documents' | 'dispatched' | 'interviews';
 
 export default function AdminPage() {
   const router = useRouter();
-  const { user, isAuthInitialized } = useAuth();
+  const { user, isAuthInitialized, logout } = useAuth();
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [isMobileQueueOpen, setIsMobileQueueOpen] = useState(false);
+  const [isDarkTheme, setIsDarkTheme] = useState(true);
   const {
     candidates,
     isInitialized,
@@ -100,11 +101,12 @@ export default function AdminPage() {
 
   // UI States
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeFilterTab, setActiveFilterTab] = useState<'all' | 'pending' | 'action_required' | 'approved'>('all');
-  const [activeFunnel, setActiveFunnel] = useState<FunnelKey>('all');
+  const [activeFunnel, setActiveFunnel] = useState<QueueFunnelKey>('all');
   const [selectedCountryFilter, setSelectedCountryFilter] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [activeMobileSection, setActiveMobileSection] = useState<'queue' | 'overview' | 'dispatched'>('overview');
   const [isActivityOpen, setIsActivityOpen] = useState(false);
+  const [isNotesOpen, setIsNotesOpen] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<string>('');
   const [activeDocForFullPreview, setActiveDocForFullPreview] = useState<DocumentRecord | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -146,7 +148,7 @@ export default function AdminPage() {
   const [isDeletingPermanently, setIsDeletingPermanently] = useState(false);
 
   // Overview Internal CRM Notes & Priority
-  const [crmPriority, setCrmPriority] = useState<string>('Normal');
+  const [crmPriority, setCrmPriority] = useState<CrmPriorityOption>('Normal');
   const [crmNotes, setCrmNotes] = useState<string>('');
   const [isSavingCrm, setIsSavingCrm] = useState(false);
 
@@ -156,6 +158,68 @@ export default function AdminPage() {
   const [bulkNoticeTitle, setBulkNoticeTitle] = useState('');
   const [bulkNoticeMessage, setBulkNoticeMessage] = useState('');
   const [isDispatchingBulkNotice, setIsDispatchingBulkNotice] = useState(false);
+
+  // Sync dark theme class for consistent Coordinator Desk contrast
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const savedTheme = localStorage.getItem('siri_theme');
+    const dark = savedTheme ? savedTheme === 'dark' : true;
+    setIsDarkTheme(dark);
+    if (dark) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, []);
+
+  const toggleTheme = () => {
+    const nextDark = !isDarkTheme;
+    setIsDarkTheme(nextDark);
+    if (typeof window !== 'undefined') {
+      if (nextDark) {
+        document.documentElement.classList.add('dark');
+        localStorage.setItem('siri_theme', 'dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+        localStorage.setItem('siri_theme', 'light');
+      }
+    }
+    showToast(nextDark ? 'Dark mode enabled' : 'Light mode enabled', 'info');
+  };
+
+  // Global keyboard shortcuts: Ctrl+K (focus search) & 1-4 (switch workspace tabs)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+
+      if (e.key === '1') setActiveTab('overview');
+      else if (e.key === '2') setActiveTab('documents');
+      else if (e.key === '3') setActiveTab('dispatched');
+      else if (e.key === '4') setActiveTab('interviews');
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Admin Guard
   useEffect(() => {
@@ -182,7 +246,13 @@ export default function AdminPage() {
     }
     setCrmNotes(adminCrmMetadata[activeCandidate.id]?.notes || '');
     const existingPri = adminCrmMetadata[activeCandidate.id]?.priority || 'Normal';
-    setCrmPriority(existingPri === 'High Priority' ? 'High' : existingPri === 'On Hold' ? 'Urgent' : existingPri);
+    const normalizedPriority: CrmPriorityOption =
+      existingPri === 'Urgent' || existingPri === 'On Hold'
+        ? 'Urgent'
+        : existingPri === 'High' || existingPri === 'High Priority'
+        ? 'High'
+        : 'Normal';
+    setCrmPriority(normalizedPriority);
     setZoomLevel(100);
     setRotationAngle(0);
 
@@ -209,7 +279,30 @@ export default function AdminPage() {
     (email) => !candidates.some((candidate) => candidate.email.toLowerCase() === email)
   );
 
-  if (!isAuthInitialized || !isInitialized || !user || user.role !== 'admin') return null;
+  if (!isAuthInitialized || !user || user.role !== 'admin') return null;
+
+  if (!isInitialized) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
+        <header className="sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 border-b border-slate-200 dark:border-slate-800 px-5 flex items-center justify-between">
+          <div className="h-5 w-40 rounded bg-slate-200 dark:bg-slate-800 animate-pulse" />
+          <div className="h-8 w-80 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse hidden sm:block" />
+          <div className="h-8 w-44 rounded-lg bg-slate-200 dark:bg-slate-800 animate-pulse" />
+        </header>
+        <main className="flex-1 max-w-[1600px] w-full mx-auto px-4 py-6 grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-5">
+          <div className="space-y-3">
+            <div className="h-28 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+            <div className="h-20 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+            <div className="h-20 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+          </div>
+          <div className="space-y-4">
+            <div className="h-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+            <div className="h-80 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   // Candidate KYC/Statutory documents (Tab 2) & Dispatched documents (Tab 3)
   const candidateKycDocs = activeCandidate.documents.filter(
@@ -231,13 +324,15 @@ export default function AdminPage() {
     )
   ).sort((a, b) => a.localeCompare(b));
 
-  // Candidates filtering
+  // Candidates filtering (searches name, passport, email, phone, nationality, case ID, sponsor code)
   const filteredCandidates = candidates.filter((c) => {
-    const q = searchQuery.toLowerCase();
+    const q = searchQuery.toLowerCase().trim();
     const matchesSearch =
+      !q ||
       c.name.toLowerCase().includes(q) ||
       c.passportNumber.toLowerCase().includes(q) ||
       c.email.toLowerCase().includes(q) ||
+      (c.phone || '').toLowerCase().includes(q) ||
       (c.nationality || '').toLowerCase().includes(q) ||
       (c.siriCaseOrder?.caseOrderId || '').toLowerCase().includes(q) ||
       (c.employer?.sponsorCode || '').toLowerCase().includes(q);
@@ -251,28 +346,29 @@ export default function AdminPage() {
       return false;
     }
 
-    if (activeFunnel === 'pending' && !(c.accountStatus === 'pending_approval' || c.kycStatus === 'submitted' || c.kycStatus === 'pending')) return false;
-    if (activeFunnel === 'documents' && !c.documents.some((document) => !(document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && (document.status === 'pending' || document.status === 'signed_pending_review'))) return false;
-    if (activeFunnel === 'dispatched' && !c.documents.some((document) => (document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && document.status === 'signed_pending_review')) return false;
+    if (activeFunnel === 'needs_kyc' && !candidateNeedsKyc(c)) return false;
+    if (activeFunnel === 'doc_issues' && !candidateHasDocIssues(c)) return false;
+    if (activeFunnel === 'docs_pending' && !candidateHasDocsPending(c)) return false;
     if (activeFunnel === 'stage4' && c.currentStage !== 4) return false;
-    if (activeFunnel === 'stage56' && c.currentStage < 5) return false;
-
-    if (activeFilterTab === 'pending') {
-      return c.accountStatus === 'pending_approval';
-    }
-    if (activeFilterTab === 'action_required') {
-      const hasPendingDoc = c.documents.some((d) => d.status === 'pending' || d.status === 'signed_pending_review');
-      return c.kycStatus === 'submitted' || c.kycStatus === 'rejected' || hasPendingDoc;
-    }
-    if (activeFilterTab === 'approved') {
-      return c.accountStatus === 'approved';
-    }
+    if (activeFunnel === 'ready' && c.currentStage < 5) return false;
     return true;
   });
 
+  const handleNavigateQueue = (direction: 'up' | 'down') => {
+    if (filteredCandidates.length === 0) return;
+    const currentIdx = filteredCandidates.findIndex((c) => c.id === activeCandidate.id);
+    const baseIdx = currentIdx === -1 ? 0 : currentIdx;
+    const nextIdx =
+      direction === 'down'
+        ? (baseIdx + 1) % filteredCandidates.length
+        : (baseIdx - 1 + filteredCandidates.length) % filteredCandidates.length;
+    selectCandidate(filteredCandidates[nextIdx].id);
+  };
+
   // Smart Passport Validity Alert (<12m or expired)
   const getPassportValidityAlert = (c: typeof activeCandidate): { type: 'expired' | 'expiring_soon'; text: string; badgeClass: string } | null => {
-    const expiryStr = c.passportExpiry || (c.extendedKyc as any)?.passportExpiry;
+    const extRecord = c.extendedKyc as Record<string, string | undefined> | undefined;
+    const expiryStr = c.passportExpiry || extRecord?.passportExpiry;
     if (!expiryStr) return null;
     const expiryDate = new Date(expiryStr);
     if (isNaN(expiryDate.getTime())) return null;
@@ -419,7 +515,7 @@ export default function AdminPage() {
     try {
       await saveAdminCrmMetadata(activeCandidate.id, {
         notes: crmNotes.trim(),
-        priority: (crmPriority as any) || 'Normal',
+        priority: crmPriority || 'Normal',
       });
       showToast('Internal CRM notes & priority saved.', 'success');
     } catch (err) {
@@ -814,13 +910,13 @@ Please log in to complete your KYC declaration and review official documents.`;
     .sort((left, right) => new Date(right.log.timestamp).getTime() - new Date(left.log.timestamp).getTime())
     .slice(0, 25);
 
-  const funnelCounts: Record<FunnelKey, number> = {
+  const funnelCounts: Record<QueueFunnelKey, number> = {
     all: candidates.length,
-    pending: candidates.filter((candidate) => candidate.accountStatus === 'pending_approval' || candidate.kycStatus === 'submitted' || candidate.kycStatus === 'pending').length,
-    documents: candidates.filter((candidate) => candidate.documents.some((document) => !(document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && (document.status === 'pending' || document.status === 'signed_pending_review'))).length,
-    dispatched: candidates.filter((candidate) => candidate.documents.some((document) => (document.category === 'admin_dispatched' || document.isDispatchedByAdmin) && document.status === 'signed_pending_review')).length,
+    needs_kyc: candidates.filter(candidateNeedsKyc).length,
+    doc_issues: candidates.filter(candidateHasDocIssues).length,
+    docs_pending: candidates.filter(candidateHasDocsPending).length,
     stage4: candidates.filter((candidate) => candidate.currentStage === 4).length,
-    stage56: candidates.filter((candidate) => candidate.currentStage >= 5).length,
+    ready: candidates.filter((candidate) => candidate.currentStage >= 5).length,
   };
 
   const exportQueueCsv = () => {
@@ -847,36 +943,263 @@ Please log in to complete your KYC declaration and review official documents.`;
     URL.revokeObjectURL(url);
   };
 
+  const PIPELINE_STEPS: { number: StageNumber; shortLabel: string }[] = [
+    { number: 1, shortLabel: 'Submitted' },
+    { number: 2, shortLabel: 'KYC' },
+    { number: 3, shortLabel: 'Docs' },
+    { number: 4, shortLabel: 'Zoom' },
+    { number: 5, shortLabel: 'Visa' },
+    { number: 6, shortLabel: 'Ready' },
+  ];
+
+  const getStageGuidance = (stage: StageNumber, kycStatus: KycStatus) => {
+    switch (stage) {
+      case 1:
+        return {
+          title: 'Stage 1 Intake — Initial Dossier Review',
+          body: 'Candidate account has been registered. Verify sponsor allocation, confirm Case Order ID formatting, and invite the applicant to submit complete KYC details.',
+          badge: 'Intake',
+        };
+      case 2:
+        return {
+          title: 'Stage 2 KYC Verification — Identity & Passport Audit',
+          body:
+            kycStatus === 'verified'
+              ? 'Applicant identity and passport data are verified. Proceed to review supporting statutory documents in Candidate Documents.'
+              : 'Cross-check passport bio-page, nationality, date of birth, and biometric photo below before granting KYC verification clearance.',
+          badge: 'KYC Decision',
+        };
+      case 3:
+        return {
+          title: 'Stage 3 Statutory Dossier — Supporting Document Clearance',
+          body:
+            kycStatus === 'verified'
+              ? 'Identity KYC is approved. Verify required supporting uploads (Europass CV, Police Clearance, Qualifications) and dispatch employer agreements before advancing to Stage 4 Zoom.'
+              : 'Complete applicant KYC approval alongside statutory document review so the file can advance to Stage 4 Zoom verification.',
+          badge: 'Documents',
+        };
+      case 4:
+        return {
+          title: 'Stage 4 Live Verification — Video Interview & Readiness',
+          body: 'Candidate is in live Zoom identity & trade verification. Confirm video interview schedule, complete the evaluation scorecard, and verify signed agreements prior to Stage 5.',
+          badge: 'Stage 4 Zoom',
+        };
+      case 5:
+        return {
+          title: 'Stage 5 Visa Processing — Consular & VFS Biometrics Clearance',
+          body: 'Identity KYC and dossier vetting are verified for Stage 5 processing. Monitor VFS appointment attendance, signed authorization/fee receipts in Dispatched Docs & Payments, and SIRI case readiness.',
+          badge: 'Stage 5 Visa',
+        };
+      case 6:
+        return {
+          title: 'Stage 6 Deployment Ready — Pre-Departure Cleared',
+          body: 'Candidate has cleared Stage 5 consular/visa steps and is ready for employer onboarding and travel mobilization. Archive final copies or export the full dossier ZIP.',
+          badge: 'Stage 6 Ready',
+        };
+    }
+  };
+
+  const focusClass = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
+  const activeKycBadge = getKycBadge(activeCandidate);
+  const activeDocIssueBadge = activeCandidate.documents.some(
+    (d) => !(d.category === 'admin_dispatched' || d.isDispatchedByAdmin) && (d.status === 'rejected' || d.status === 'flagged')
+  );
+  const dispatchedPendingCount = dispatchedDocs.filter((d) => d.status === 'signed_pending_review').length;
+
+  const commandNavbar = (
+    <header className="sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-3">
+      {/* Left: Mobile Drawer + Danish Flag + DMREC Admin Badge */}
+      <div className="flex items-center gap-2.5 shrink-0">
+        {candidates.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setIsMobileQueueOpen(true)}
+            aria-label="Open candidate queue drawer"
+            className={`lg:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${focusClass}`}
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        )}
+
+        <div className="w-7 h-5 rounded overflow-hidden shadow-sm shrink-0 border border-slate-200 dark:border-slate-700" aria-hidden="true">
+          <svg viewBox="0 0 370 280" className="w-full h-full">
+            <rect width="370" height="280" fill="#c8102e" />
+            <rect x="120" width="40" height="280" fill="#ffffff" />
+            <rect y="120" width="370" height="40" fill="#ffffff" />
+          </svg>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white tracking-tight">DMREC</span>
+          <span className="hidden sm:inline-flex items-center px-2 py-0.5 text-[11px] font-bold rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800">
+            Admin
+          </span>
+        </div>
+      </div>
+
+      {/* Center: Global Quick Search (Ctrl+K / Cmd+K) */}
+      <div className="relative flex-1 max-w-md hidden sm:block">
+        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <input
+          ref={searchInputRef}
+          type="search"
+          aria-label="Global candidate quick search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search name, passport, phone, or Case ID..."
+          className={`w-full h-9 pl-9 pr-16 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder-slate-400 ${focusClass}`}
+        />
+        <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded">
+          Ctrl+K
+        </kbd>
+      </div>
+
+      {/* Right: Sync, Activity, Notes, CSV, Theme, Log Out, + New Candidate */}
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {needsSeed && (
+          <button
+            type="button"
+            onClick={() => setIsSeedFormOpen((open) => !open)}
+            className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-700 text-white transition-colors ${focusClass}`}
+          >
+            <span>Seed Profiles</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={handleLiveSync}
+          disabled={isSyncing}
+          aria-label="Sync cloud data"
+          title="Sync cloud data"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-50 ${focusClass}`}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-indigo-500' : ''}`} />
+          <span className="hidden xl:inline">{isSyncing ? 'Syncing...' : 'Sync'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsActivityOpen(true)}
+          aria-label="Open activity timeline drawer"
+          title="Activity Timeline"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${focusClass}`}
+        >
+          <Activity className="w-3.5 h-3.5 text-indigo-500" />
+          <span className="hidden xl:inline">Activity</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsNotesOpen(true)}
+          aria-label="Open coordinator notes drawer"
+          title="Quick Notes"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${focusClass}`}
+        >
+          <StickyNote className="w-3.5 h-3.5 text-amber-500" />
+          <span className="hidden xl:inline">Notes</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={exportQueueCsv}
+          aria-label="Export candidate queue CSV"
+          title="Export CSV"
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${focusClass}`}
+        >
+          <DownloadCloud className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">CSV</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          aria-label="Toggle color theme"
+          title="Toggle Theme"
+          className={`p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${focusClass}`}
+        >
+          {isDarkTheme ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
+        </button>
+
+        <button
+          type="button"
+          onClick={logout}
+          aria-label="Log out"
+          title="Log Out"
+          className={`p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-rose-400/60 hover:text-rose-500 transition-colors ${focusClass}`}
+        >
+          <LogOut className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setIsRegisterModalOpen(true)}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm transition-colors ${focusClass}`}
+        >
+          <UserPlus className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">+ New Candidate</span>
+        </button>
+      </div>
+    </header>
+  );
+
+  const renderQueuePanel = (closeAfterSelect = false) => (
+    <CandidateQueue
+      candidates={candidates}
+      filteredCandidates={filteredCandidates}
+      activeCandidateId={activeCandidate.id}
+      searchQuery={searchQuery}
+      onSearchChange={setSearchQuery}
+      activeFunnel={activeFunnel}
+      onFunnelChange={setActiveFunnel}
+      funnelCounts={funnelCounts}
+      selectedCountryFilter={selectedCountryFilter}
+      onCountryFilterChange={setSelectedCountryFilter}
+      availableCountries={availableCountries}
+      selectedCandidateIds={selectedCandidateIds}
+      onToggleSelectCandidate={toggleSelectCandidate}
+      onSelectAllFiltered={selectAllFiltered}
+      onClearSelection={clearSelection}
+      onSelectCandidate={(id) => {
+        selectCandidate(id);
+        if (closeAfterSelect) setIsMobileQueueOpen(false);
+        if (activeMobileSection === 'queue') setActiveMobileSection('overview');
+      }}
+      onNavigateQueue={handleNavigateQueue}
+    />
+  );
+
   if (!candidates.length) {
     return (
-      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col transition-colors">
-        <Header />
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+        {commandNavbar}
         <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-6 py-6 space-y-5">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white dark:bg-slate-900 rounded-xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm">
             <div>
-              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
-                Private Recruitment Coordination Console
+              <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                DMREC Coordinator Desk
               </h1>
-              <p className="text-xs text-slate-500 mt-1">No candidate records are currently available in the cloud.</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">No candidate records are currently available in the cloud.</p>
             </div>
             {needsSeed && (
               <button
+                type="button"
                 onClick={() => setIsSeedFormOpen((open) => !open)}
-                className="px-3.5 py-2 text-xs font-bold rounded-lg bg-sky-700 hover:bg-sky-800 text-white shadow-sm transition-colors"
+                className={`px-3.5 py-2 text-xs font-bold rounded-lg bg-sky-700 hover:bg-sky-600 text-white shadow-sm transition-colors ${focusClass}`}
               >
-                ☁️ Seed Dipak &amp; Nokha to Supabase Cloud
+                Seed Profiles to Supabase Cloud
               </button>
             )}
           </div>
           {needsSeed && isSeedFormOpen && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-4 rounded-lg border border-sky-200 dark:border-sky-800 bg-white dark:bg-slate-900">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-4 rounded-lg border border-sky-800 bg-slate-900">
               <input
                 type="password"
                 value={dipakSeedPassword}
                 onChange={(event) => setDipakSeedPassword(event.target.value)}
                 placeholder="Dipak account password"
                 autoComplete="new-password"
-                className="px-3 py-2 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                className={`px-3 py-2 text-xs rounded-md border border-slate-700 bg-slate-950 text-gray-100 ${focusClass}`}
               />
               <input
                 type="password"
@@ -884,12 +1207,13 @@ Please log in to complete your KYC declaration and review official documents.`;
                 onChange={(event) => setNokhaSeedPassword(event.target.value)}
                 placeholder="Nokha account password"
                 autoComplete="new-password"
-                className="px-3 py-2 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                className={`px-3 py-2 text-xs rounded-md border border-slate-700 bg-slate-950 text-gray-100 ${focusClass}`}
               />
               <button
+                type="button"
                 onClick={handleSeedCandidates}
                 disabled={isSeeding}
-                className="sm:col-span-2 px-3 py-2 text-xs font-bold rounded-md bg-sky-700 hover:bg-sky-800 text-white disabled:opacity-50"
+                className={`sm:col-span-2 px-3 py-2 text-xs font-bold rounded-md bg-sky-700 hover:bg-sky-600 text-white disabled:opacity-50 ${focusClass}`}
               >
                 {isSeeding ? 'Syncing profiles and documents...' : 'Create / Sync Cloud Profiles'}
               </button>
@@ -900,155 +1224,53 @@ Please log in to complete your KYC declaration and review official documents.`;
     );
   }
 
+  const stageGuidance = getStageGuidance(activeCandidate.currentStage, activeCandidate.kycStatus);
+  const passportValidityAlert = getPassportValidityAlert(activeCandidate);
+  const slaWarningAlert = getSlaWarning(activeCandidate);
+
   return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex flex-col transition-colors">
-      <Header />
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col">
+      {commandNavbar}
 
-      <main className="flex-1 max-w-[1700px] w-full mx-auto px-3 sm:px-6 py-4 space-y-4">
-        {/* Sleek Horizontal Command Toolbar (Linear / Stripe style) */}
-        <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur-md rounded-2xl p-3 sm:px-4 border border-slate-200 dark:border-white/[0.08] shadow-sm flex flex-col md:flex-row items-start md:items-center justify-between gap-3 sticky top-16 z-20 transition-all">
-          {/* Left: Title & Inline Clickable Funnel Filters */}
-          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
-            <div className="flex items-center gap-2 pr-2 border-r border-slate-200 dark:border-white/10 shrink-0">
-              <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                <ShieldCheck className="w-4 h-4" />
+      {/* Mobile Slide-Over Candidate Queue Drawer */}
+      {isMobileQueueOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm lg:hidden"
+          onClick={() => setIsMobileQueueOpen(false)}
+        >
+          <aside
+            className="w-[320px] max-w-[90vw] h-full bg-slate-50 dark:bg-slate-950 border-r border-slate-200 dark:border-slate-800 p-3 overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 mb-2 border-b border-slate-200 dark:border-slate-800">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                Candidate Queue
               </span>
-              <span className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                Coordinator Workspace
-              </span>
-            </div>
-
-            {/* Clickable KPI Filter Pills */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {([
-                ['all', 'All', funnelCounts.all],
-                ['pending', 'KYC Review', funnelCounts.pending],
-                ['documents', 'Docs Pending', funnelCounts.documents],
-                ['dispatched', 'Signed / Review', funnelCounts.dispatched],
-                ['stage4', 'Stage 4 Zoom', funnelCounts.stage4],
-                ['stage56', 'Ready (5/6)', funnelCounts.stage56],
-              ] as [FunnelKey, string, number][]).map(([key, label, count]) => {
-                const isActive = activeFunnel === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      setActiveFunnel(key);
-                      setActiveFilterTab('all');
-                    }}
-                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all flex items-center gap-1.5 ${
-                      isActive
-                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40 shadow-sm'
-                        : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-white/5 hover:border-slate-300 dark:hover:border-white/10'
-                    }`}
-                  >
-                    <span>{label}</span>
-                    <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold ${
-                        isActive
-                          ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
-                          : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-
-              {/* Global Country / Nationality Filter */}
-              <div className="relative flex items-center">
-                <Globe className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 absolute left-2 pointer-events-none" />
-                <select
-                  aria-label="Filter candidates by country or nationality"
-                  value={selectedCountryFilter}
-                  onChange={(e) => setSelectedCountryFilter(e.target.value)}
-                  className={`pl-7 pr-6 py-1 text-[11px] font-bold rounded-lg border transition-all appearance-none cursor-pointer ${
-                    selectedCountryFilter !== 'all'
-                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
-                      : 'bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-300'
-                  }`}
-                >
-                  <option value="all">All Countries ({candidates.length})</option>
-                  {availableCountries.map((countryName) => {
-                    const matched = findCountryByNameOrNationality(countryName);
-                    const count = candidates.filter(
-                      (c) => (c.nationality || '').trim().toLowerCase() === countryName.toLowerCase()
-                    ).length;
-                    return (
-                      <option key={countryName} value={countryName}>
-                        {matched ? `${matched.flag} ${countryName}` : countryName} ({count})
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Actions */}
-          <div className="flex items-center gap-2 flex-wrap ml-auto">
-            {needsSeed && (
               <button
-                onClick={() => setIsSeedFormOpen((open) => !open)}
-                className="px-2.5 py-1.5 text-xs font-bold rounded-lg bg-sky-700 hover:bg-sky-800 text-white shadow-sm flex items-center gap-1 transition-colors"
-                title="Seed Dipak & Nokha to cloud"
+                type="button"
+                onClick={() => setIsMobileQueueOpen(false)}
+                aria-label="Close candidate queue drawer"
+                className={`p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 ${focusClass}`}
               >
-                <span>☁️ Seed Profiles</span>
+                <CloseIcon className="w-4 h-4" />
               </button>
-            )}
-
-            <button
-              onClick={handleLiveSync}
-              disabled={isSyncing}
-              className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50"
-              title="Force real-time cloud data refresh from Supabase"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-emerald-500' : ''}`} />
-              <span>{isSyncing ? 'Syncing...' : 'Sync'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsActivityOpen(true)}
-              className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 shadow-sm flex items-center gap-1.5 transition-colors"
-              title="Global Activity Feed"
-            >
-              <Activity className="w-3.5 h-3.5 text-blue-500" />
-              <span>Activity</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={exportQueueCsv}
-              className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 shadow-sm flex items-center gap-1.5 transition-colors"
-              title="Export Queue as CSV"
-            >
-              <DownloadCloud className="w-3.5 h-3.5" />
-              <span>CSV</span>
-            </button>
-
-            <button
-              onClick={() => setIsRegisterModalOpen(true)}
-              className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>+ New Candidate</span>
-            </button>
-          </div>
+            </div>
+            {renderQueuePanel(true)}
+          </aside>
         </div>
+      )}
 
-        {/* If seed form open */}
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 py-5 pb-24 md:pb-8 space-y-4">
+        {/* Optional Seed Panel */}
         {needsSeed && isSeedFormOpen && (
-          <div className="p-3 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <div className="p-3 rounded-xl border border-sky-300 dark:border-sky-800 bg-white dark:bg-slate-900 grid grid-cols-1 sm:grid-cols-2 gap-2">
             <input
               type="password"
               value={dipakSeedPassword}
               onChange={(event) => setDipakSeedPassword(event.target.value)}
               placeholder="Dipak account password"
               autoComplete="new-password"
-              className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              className={`px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${focusClass}`}
             />
             <input
               type="password"
@@ -1056,693 +1278,373 @@ Please log in to complete your KYC declaration and review official documents.`;
               onChange={(event) => setNokhaSeedPassword(event.target.value)}
               placeholder="Nokha account password"
               autoComplete="new-password"
-              className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+              className={`px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 ${focusClass}`}
             />
             <button
+              type="button"
               onClick={handleSeedCandidates}
               disabled={isSeeding}
-              className="sm:col-span-2 px-3 py-2 text-xs font-bold rounded-lg bg-sky-700 hover:bg-sky-800 text-white disabled:opacity-50"
+              className={`sm:col-span-2 px-3 py-2 text-xs font-bold rounded-lg bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 ${focusClass}`}
             >
               {isSeeding ? 'Syncing profiles and documents...' : 'Create / Sync Cloud Profiles'}
             </button>
           </div>
         )}
 
-        {/* 2-Pane SaaS Workspace (Left Queue 320px | Right Main Workspace flex-1) */}
-        <div className="flex flex-col lg:flex-row gap-5 items-start">
-          {/* ======================================================== */}
-          {/* PANE 1: Candidate Queue & Navigation (320px fixed)        */}
-          {/* ======================================================== */}
-          <div className="w-full lg:w-80 shrink-0 space-y-3">
-            <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-3.5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-              {/* Search */}
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search name, passport, sponsor..."
-                  className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500 placeholder-slate-400"
-                />
-              </div>
+        {/* Modern 2-Column Workspace (320px Queue + Full-Width Dossier) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-5 items-start">
+          {/* Left Queue Sidebar: visible on desktop OR when mobile Queue tab selected */}
+          <aside className={`${activeMobileSection === 'queue' ? 'block' : 'hidden'} lg:block lg:sticky lg:top-[72px]`}>
+            {renderQueuePanel(false)}
+          </aside>
 
-              {/* Status Filter Tabs (4 tabs) */}
-              <div className="grid grid-cols-2 gap-1 text-[11px] font-bold">
-                <button
-                  type="button"
-                  onClick={() => { setActiveFilterTab('all'); setActiveFunnel('all'); }}
-                  className={`py-1.5 px-2 rounded-lg text-center transition-colors ${
-                    activeFilterTab === 'all'
-                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 shadow-sm'
-                      : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  All ({candidates.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setActiveFilterTab('pending'); setActiveFunnel('all'); }}
-                  className={`py-1.5 px-2 rounded-lg text-center transition-colors ${
-                    activeFilterTab === 'pending'
-                      ? 'bg-amber-600 text-white shadow-sm'
-                      : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  Pending ({candidates.filter((c) => c.accountStatus === 'pending_approval').length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setActiveFilterTab('action_required'); setActiveFunnel('all'); }}
-                  className={`py-1.5 px-2 rounded-lg text-center transition-colors ${
-                    activeFilterTab === 'action_required'
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  Action Req
-                </button>
-                <button
-                  type="button"
-                  onClick={() => { setActiveFilterTab('approved'); setActiveFunnel('all'); }}
-                  className={`py-1.5 px-2 rounded-lg text-center transition-colors ${
-                    activeFilterTab === 'approved'
-                      ? 'bg-emerald-600 text-white shadow-sm'
-                      : 'bg-slate-100 dark:bg-slate-800/60 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  Approved ({candidates.filter((c) => c.accountStatus === 'approved').length})
-                </button>
-              </div>
+          {/* Main Dossier Workspace */}
+          <div className={`${activeMobileSection === 'queue' ? 'hidden lg:block' : 'block'} min-w-0 space-y-4`}>
+            {/* Dossier Header & Connected 6-Stage Stepper Card */}
+            <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm">
+              <DossierHeader
+                candidate={activeCandidate}
+                passportAlert={passportValidityAlert}
+                slaAlert={slaWarningAlert}
+                isExportingZip={isExportingZip}
+                onOpenDispatchModal={openDispatchModal}
+                onAdvanceStage={handleStageAdvance}
+                onOpenContractGenerator={() => setIsContractGeneratorOpen(true)}
+                onSendWhatsAppAlert={handleSendWhatsAppAlert}
+                onDownloadZip={handleDownloadFullDossierZip}
+                onCopyCard={() => void copyCandidateCard(activeCandidate)}
+                onOpenScorecardTab={() => setActiveTab('interviews')}
+              />
 
-              {/* Multi-Select Queue Header Toggle */}
-              <div className="flex items-center justify-between text-[11px] pt-1 px-1 text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-white/5">
-                <button
-                  type="button"
-                  onClick={selectAllFiltered}
-                  className="flex items-center gap-1.5 hover:text-slate-800 dark:hover:text-slate-200 font-semibold transition-colors"
-                >
-                  <input
-                    type="checkbox"
-                    readOnly
-                    checked={filteredCandidates.length > 0 && selectedCandidateIds.size === filteredCandidates.length}
-                    className="w-3.5 h-3.5 rounded border-slate-300 dark:border-white/20 text-emerald-600 pointer-events-none"
-                  />
-                  <span>Select All ({filteredCandidates.length})</span>
-                </button>
-                {selectedCandidateIds.size > 0 && (
-                  <button
-                    type="button"
-                    onClick={clearSelection}
-                    className="text-xs text-rose-500 hover:text-rose-600 dark:text-rose-400 font-bold"
-                  >
-                    Clear ({selectedCandidateIds.size})
-                  </button>
-                )}
-              </div>
-            </div>
+              <StageStepper
+                candidate={activeCandidate}
+                onSelectStage={handleSetStage}
+                onRollback={handleStageRollback}
+                onAdvance={handleStageAdvance}
+              />
+            </section>
 
-            {/* Candidate Queue Cards List */}
-            <div className="space-y-2 max-h-[calc(100vh-210px)] overflow-y-auto pr-1 custom-scrollbar">
-              {filteredCandidates.map((c) => {
-                const isSelected = c.id === activeCandidate.id;
-                const isChecked = selectedCandidateIds.has(c.id);
-                const hasPendingSignedDoc = c.documents.some((d) => d.status === 'signed_pending_review');
-                const pri = adminCrmMetadata[c.id]?.priority;
-                const passportAlert = getPassportValidityAlert(c);
-                const slaAlert = getSlaWarning(c);
-                const hasUnreadChat = c.processMeta?.messages?.some(
-                  (m) => (m.sender === 'candidate' || m.senderRole === 'candidate') && !m.read
-                );
+            {/* Primary Dossier Column (Full Remaining Width) */}
+            <div className="min-w-0 space-y-4">
+              {/* 4 Clean Underline Tabs (1-4 Keyboard Shortcuts) */}
+              <nav
+                aria-label="Candidate workspace sections"
+                className="flex items-center gap-5 sm:gap-6 border-b border-slate-200 dark:border-slate-800 overflow-x-auto px-1"
+              >
+                {([
+                  ['overview', 'Overview & KYC', '1', activeCandidate.kycStatus === 'submitted' || activeCandidate.accountStatus === 'pending_approval'],
+                  ['documents', `Candidate Docs (${candidateKycDocs.length})`, '2', activeDocIssueBadge || candidateKycDocs.filter((d) => d.status === 'pending' || d.status === 'signed_pending_review').length],
+                  ['dispatched', 'Dispatched & Payments', '3', dispatchedPendingCount],
+                  ['interviews', 'Zoom & Account', '4', activeCandidate.processMeta?.messages?.filter((m) => (m.sender === 'candidate' || m.senderRole === 'candidate') && !m.read).length || false],
+                ] as [AdminTab, string, string, boolean | number][]).map(([tabKey, tabTitle, shortcutKey, badge]) => {
+                  const isCurrent = activeTab === tabKey;
+                  return (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => {
+                        setActiveTab(tabKey);
+                        if (tabKey === 'dispatched') setActiveMobileSection('dispatched');
+                        else if (tabKey === 'overview') setActiveMobileSection('overview');
+                      }}
+                      className={`relative py-3 text-xs sm:text-sm whitespace-nowrap flex items-center gap-2 border-b-2 transition-colors ${focusClass} ${
+                        isCurrent
+                          ? 'border-indigo-600 dark:border-indigo-400 text-indigo-600 dark:text-indigo-400 font-bold'
+                          : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 font-medium'
+                      }`}
+                    >
+                      <span>{tabTitle}</span>
+                      <kbd className="hidden md:inline-block px-1.5 py-0.2 text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">
+                        {shortcutKey}
+                      </kbd>
+                      {typeof badge === 'number' && badge > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800">
+                          {badge}
+                        </span>
+                      )}
+                      {typeof badge === 'boolean' && badge && (
+                        <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
 
-                return (
-                  <div
-                    key={c.id}
-                    onClick={() => selectCandidate(c.id)}
-                    className={`p-3 rounded-2xl border transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-emerald-500/10 dark:bg-emerald-950/40 border-emerald-500/50 ring-1 ring-emerald-500/40 shadow-sm'
-                        : 'bg-white dark:bg-slate-900/70 border-slate-200 dark:border-white/[0.06] hover:border-slate-300 dark:hover:border-white/20'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
+              {/* TAB 1: OVERVIEW & KYC */}
+              {activeTab === 'overview' && (
+                <div className="space-y-4 animate-fade-in">
+                  {/* Compact Account Verification Bar */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className={`p-2 rounded-lg ${
+                          activeCandidate.accountStatus === 'approved'
+                            ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                            : 'bg-amber-50 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400'
+                        }`}
+                      >
+                        {activeCandidate.accountStatus === 'approved' ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white">
+                          Account Verification
+                        </h2>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase border ${
+                            activeCandidate.accountStatus === 'approved'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                              : activeCandidate.accountStatus === 'pending_approval'
+                              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                              : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
+                          }`}
+                        >
+                          {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus)
+                            ? 'On Hold'
+                            : activeCandidate.accountStatus.replace('_', ' ')}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 xl:justify-end">
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="overview-sponsor-input" className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400 shrink-0">
+                          Sponsor:
+                        </label>
                         <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => {}}
-                          onClick={(e) => toggleSelectCandidate(c.id, e)}
-                          className="w-3.5 h-3.5 rounded border-slate-300 dark:border-white/20 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                          id="overview-sponsor-input"
+                          type="text"
+                          value={sponsorCodeInput}
+                          onChange={(e) => setSponsorCodeInput(e.target.value)}
+                          placeholder="#944135"
+                          className={`w-full sm:w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white ${focusClass}`}
                         />
-                        <div className="h-9 w-9 shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100 dark:bg-slate-800">
-                          {c.avatarUrl ? (
-                            <img src={c.avatarUrl} alt={`${c.name} avatar`} className="h-full w-full object-cover" />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <label htmlFor="overview-case-input" className="text-[11px] font-semibold uppercase text-slate-500 dark:text-slate-400 shrink-0">
+                          Case ID:
+                        </label>
+                        <input
+                          id="overview-case-input"
+                          type="text"
+                          value={caseOrderIdInput}
+                          onChange={(e) => setCaseOrderIdInput(e.target.value)}
+                          placeholder="SB6-..."
+                          className={`w-full sm:w-40 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white ${focusClass}`}
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleApproveAccount}
+                          className={`px-3.5 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors ${focusClass}`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Approve Account</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            activeCandidate.accountStatus === 'approved'
+                              ? setIsHoldModalOpen(true)
+                              : setIsRejectAccountModalOpen(true)
+                          }
+                          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 hover:border-rose-400/60 hover:text-rose-600 dark:hover:text-rose-300 flex items-center gap-1.5 transition-colors ${focusClass}`}
+                        >
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span>Hold</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Unified Identity, Passport & KYC Verification Decision Card */}
+                  <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm space-y-6">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="h-16 w-14 shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950">
+                          {activeCandidate.avatarUrl ? (
+                            <img
+                              src={activeCandidate.avatarUrl}
+                              alt={`${activeCandidate.name} biometric avatar`}
+                              className="h-full w-full object-cover"
+                            />
                           ) : (
-                            <span className="flex h-full items-center justify-center text-[10px] font-bold text-slate-500">
-                              {c.name.split(' ').map((part) => part[0]).join('')}
-                            </span>
+                            <div className="flex h-full items-center justify-center text-[10px] text-slate-400">
+                              No photo
+                            </div>
                           )}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-bold text-xs text-slate-900 dark:text-slate-100 truncate">
-                            {c.name}
+                          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                            <UserCheck className="w-4 h-4" />
+                            <span>Applicant Identity &amp; KYC Decision</span>
                           </div>
-                          <div className="text-[10px] text-slate-500 font-mono mt-0.5 truncate">
-                            {c.passportNumber} &middot; {c.employer?.sponsorCode || c.siriCaseOrder?.caseOrderId}
+                          <div className="text-base font-bold text-slate-900 dark:text-white truncate mt-0.5">
+                            {activeCandidate.name}
                           </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">{activeCandidate.email}</div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void copyCandidateCard(c);
-                          }}
-                          className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                          title="Copy WhatsApp card"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                          Stg {c.currentStage}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`text-xs font-bold px-3 py-1.5 rounded-lg border uppercase tracking-wide ${activeKycBadge.badgeClass}`}>
+                          {activeKycBadge.label}
                         </span>
                       </div>
                     </div>
 
-                    {/* Status & Priority Pills */}
-                    <div className="flex items-center gap-1.5 flex-wrap mt-2.5">
-                      {c.nationality && c.nationality.toLowerCase() !== 'pending' && (
-                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/10 inline-flex items-center gap-1">
-                          <span>{findCountryByNameOrNationality(c.nationality)?.flag || '🌐'}</span>
-                          <span>{c.nationality}</span>
-                        </span>
-                      )}
+                    {/* Clean <dl> Grid (omits empty optional N/A clutter) */}
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-5">
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Passport Number</dt>
+                        <dd className="text-base font-bold text-slate-900 dark:text-white font-mono mt-1">
+                          {activeCandidate.passportNumber || 'Not Provided'}
+                        </dd>
+                      </div>
 
-                      {pri === 'High Priority' && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
-                          🔥 High Priority
-                        </span>
-                      )}
-                      {pri === 'Ready' && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                          ✅ Ready
-                        </span>
-                      )}
-                      {pri === 'On Hold' && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                          ⚠️ Hold
-                        </span>
-                      )}
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Sponsor Code</dt>
+                        <dd className="text-base font-bold text-slate-900 dark:text-white font-mono mt-1">
+                          #{String(activeCandidate.employer?.sponsorCode || '944135').replace(/^#+/, '')}
+                        </dd>
+                      </div>
 
-                      {/* Passport Alert Badge */}
-                      {passportAlert && (
-                        <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${passportAlert.badgeClass}`}>
-                          {passportAlert.text}
-                        </span>
-                      )}
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">SIRI Case Order ID</dt>
+                        <dd className="text-sm font-semibold text-slate-900 dark:text-slate-100 font-mono mt-1">
+                          {activeCandidate.siriCaseOrder?.caseOrderId || 'Pending Assignment'}
+                        </dd>
+                      </div>
 
-                      {/* SLA Alert Badge */}
-                      {slaAlert && (
-                        <span className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${slaAlert.badgeClass}`}>
-                          {slaAlert.text}
-                        </span>
-                      )}
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Mobile Phone</dt>
+                        <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 font-mono mt-1">
+                          {activeCandidate.phone || 'Not Provided'}
+                        </dd>
+                      </div>
 
-                      {/* Direct Support Unread Chat Badge */}
-                      {hasUnreadChat && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 animate-pulse">
-                          💬 Chat
-                        </span>
-                      )}
-
-                      {c.accountStatus === 'pending_approval' && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                          Pending Approval
-                        </span>
-                      )}
-                      {c.accountStatus === 'approved' && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                          Approved
-                        </span>
-                      )}
-
-                      <span
-                        className={`text-[9px] font-extrabold px-1.5 py-0.5 rounded ${
-                          c.kycStatus === 'verified'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : c.kycStatus === 'submitted'
-                            ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                            : c.kycStatus === 'rejected'
-                            ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                        }`}
-                      >
-                        KYC: {c.kycStatus.toUpperCase()}
-                      </span>
-
-                      {hasPendingSignedDoc && (
-                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-pink-100 text-pink-800 dark:bg-pink-950 dark:text-pink-300 animate-pulse">
-                          Signed Doc Waiting
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {filteredCandidates.length === 0 && (
-                <div className="text-center py-8 text-xs text-slate-400">
-                  No applicants matching filter.
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* ======================================================== */}
-          {/* PANE 2: Active Candidate Workspace (flex-1)               */}
-          {/* ======================================================== */}
-          <div className="flex-1 min-w-0 space-y-4">
-            {/* 1. Candidate Profile Header Card */}
-            <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-4">
-              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                {/* Avatar & Candidate Identity */}
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border-2 border-emerald-500/30 bg-slate-100 dark:bg-slate-800 shadow-sm">
-                    {activeCandidate.avatarUrl ? (
-                      <img
-                        src={activeCandidate.avatarUrl}
-                        alt={`${activeCandidate.name} avatar`}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <span className="flex h-full items-center justify-center text-sm font-bold text-slate-500">
-                        {activeCandidate.name.split(' ').map((p) => p[0]).join('')}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100 truncate">
-                        {activeCandidate.name}
-                      </h2>
-                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/5">
-                        {activeCandidate.passportNumber}
-                      </span>
-                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
-                        {activeCandidate.jobTitle}
-                      </span>
+                      <div>
+                        <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Assigned Employer</dt>
+                        <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                          {activeCandidate.employer?.name || 'AgroNord A/S'}
+                        </dd>
+                      </div>
 
                       {activeCandidate.nationality && activeCandidate.nationality.toLowerCase() !== 'pending' && (
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-white/10 inline-flex items-center gap-1">
-                          <span>{findCountryByNameOrNationality(activeCandidate.nationality)?.flag || '🌐'}</span>
-                          <span>{activeCandidate.nationality}</span>
-                        </span>
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Nationality</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {activeCandidate.nationality}
+                          </dd>
+                        </div>
                       )}
 
-                      {/* Active Passport Alert */}
-                      {getPassportValidityAlert(activeCandidate) && (
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${getPassportValidityAlert(activeCandidate)!.badgeClass}`}>
-                          {getPassportValidityAlert(activeCandidate)!.text}
-                        </span>
+                      {activeCandidate.dob && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Date of Birth</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {activeCandidate.dob}
+                          </dd>
+                        </div>
                       )}
 
-                      {/* Active SLA Alert */}
-                      {getSlaWarning(activeCandidate) && (
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${getSlaWarning(activeCandidate)!.badgeClass}`}>
-                          {getSlaWarning(activeCandidate)!.text}
-                        </span>
+                      {activeCandidate.passportExpiry && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Passport Expiry Date</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 font-mono mt-1">
+                            {activeCandidate.passportExpiry}
+                          </dd>
+                        </div>
                       )}
 
-                      {/* Active Evaluation Scorecard Pill */}
-                      {activeCandidate.processMeta?.evaluation ? (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('interviews')}
-                          className="text-[10px] font-bold px-2.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30 flex items-center gap-1 hover:bg-amber-500/25 transition-colors"
-                          title="View evaluation in Interviews tab"
-                        >
-                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                          <span>
-                            Score:{' '}
-                            {activeCandidate.processMeta.evaluation.totalScore ??
-                              activeCandidate.processMeta.evaluation.communicationRating +
-                                activeCandidate.processMeta.evaluation.experienceRating +
-                                activeCandidate.processMeta.evaluation.documentAuthenticityRating +
-                                (activeCandidate.processMeta.evaluation.overallReadinessRating ??
-                                  activeCandidate.processMeta.evaluation.employerReadinessRating ??
-                                  0)}
-                            /20
-                          </span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('interviews')}
-                          className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-400 border border-dashed border-slate-300 dark:border-white/10 hover:border-amber-400 hover:text-amber-500 transition-colors flex items-center gap-1"
-                          title="Score candidate in Interviews tab"
-                        >
-                          <Star className="w-3 h-3" />
-                          <span>Score Candidate</span>
-                        </button>
+                      {(extendedKyc.citizenship_number || extendedKyc.national_id_nin) && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">National ID / Citizenship No.</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 font-mono mt-1">
+                            {extendedKyc.citizenship_number || extendedKyc.national_id_nin}
+                          </dd>
+                        </div>
                       )}
-                    </div>
 
-                    <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 flex-wrap">
-                      <span>Employer: <strong className="text-slate-700 dark:text-slate-200">{activeCandidate.employer?.name || 'AgroNord A/S'}</strong></span>
-                      <span>&middot;</span>
-                      <span>Sponsor: <code className="font-mono text-slate-700 dark:text-slate-200">{activeCandidate.employer?.sponsorCode || '#944135'}</code></span>
-                      <span>&middot;</span>
-                      <span>Case ID: <code className="font-mono text-slate-700 dark:text-slate-200">{activeCandidate.siriCaseOrder?.caseOrderId}</code></span>
-                      <span>&middot;</span>
-                      <span>{activeCandidate.email}</span>
-                      <span>&middot;</span>
-                      <span className="font-mono">{activeCandidate.phone}</span>
-                    </div>
-                  </div>
-                </div>
+                      {extendedKyc.father_name && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Father&apos;s Name</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {extendedKyc.father_name}
+                          </dd>
+                        </div>
+                      )}
 
-                {/* Quick Action Buttons */}
-                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setIsContractGeneratorOpen(true)}
-                    className="px-3 py-1.5 text-xs font-bold rounded-xl bg-sky-600 hover:bg-sky-700 text-white shadow-sm flex items-center gap-1.5 transition-colors"
-                  >
-                    <PenTool className="w-3.5 h-3.5" />
-                    <span>+ Generate Doc</span>
-                  </button>
+                      {extendedKyc.mother_name && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Mother&apos;s Name</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {extendedKyc.mother_name}
+                          </dd>
+                        </div>
+                      )}
 
-                  <button
-                    type="button"
-                    onClick={openDispatchModal}
-                    className="px-3 py-1.5 text-xs font-bold rounded-xl bg-brand-primary hover:bg-brand-secondary text-white shadow-sm flex items-center gap-1.5 transition-colors"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    <span>+ Dispatch Doc</span>
-                  </button>
+                      {(extendedKyc.education_level || extendedKyc.work_experience_years) && (
+                        <div>
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Education &amp; Experience</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {[
+                              extendedKyc.education_level,
+                              extendedKyc.work_experience_years ? `${extendedKyc.work_experience_years} yrs` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </dd>
+                        </div>
+                      )}
 
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="p-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                    title="Print Candidate Dossier"
-                  >
-                    <Printer className="w-4 h-4" />
-                  </button>
+                      {activeCandidate.permanentAddress && (
+                        <div className="sm:col-span-2 lg:col-span-3">
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Permanent Residential Address</dt>
+                          <dd className="text-sm font-medium text-slate-900 dark:text-slate-100 mt-1">
+                            {activeCandidate.permanentAddress}
+                          </dd>
+                        </div>
+                      )}
 
-                  <button
-                    type="button"
-                    onClick={handleSendWhatsAppAlert}
-                    className="p-2 text-xs font-semibold rounded-xl bg-[#25D366] hover:bg-[#20ba5a] text-white shadow-sm transition-colors"
-                    title="Send WhatsApp Alert"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleDownloadFullDossierZip}
-                    disabled={isExportingZip}
-                    className="p-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors disabled:opacity-50 flex items-center gap-1.5"
-                    title="Download Full Candidate Dossier as ZIP (Summary + Documents)"
-                  >
-                    {isExportingZip ? (
-                      <RefreshCw className="w-4 h-4 animate-spin text-emerald-500" />
-                    ) : (
-                      <Package className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    )}
-                    <span className="hidden sm:inline font-bold">Download ZIP</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void copyCandidateCard(activeCandidate)}
-                    className="p-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-                    title="Copy Welcome Card"
-                  >
-                    <Copy className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Interactive Stage Controller Bar */}
-              <div className="pt-3 border-t border-slate-100 dark:border-white/[0.08] flex flex-col md:flex-row items-start md:items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/40 p-3 rounded-xl border border-slate-200/60 dark:border-white/5">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Workflow Stage:
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleStageRollback}
-                      disabled={activeCandidate.currentStage <= 1}
-                      className="px-2 py-1 text-xs font-bold rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 disabled:opacity-40 flex items-center gap-1 transition-colors"
-                    >
-                      <ArrowLeft className="w-3 h-3" />
-                      <span>Rollback</span>
-                    </button>
-
-                    <div className="px-3 py-1 text-xs font-bold rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 flex items-center gap-2">
-                      <span>Stage {activeCandidate.currentStage} of 6:</span>
-                      <strong className="text-slate-900 dark:text-slate-100">
-                        {activeCandidate.stages[activeCandidate.currentStage - 1]?.title || 'Processing'}
-                      </strong>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handleStageAdvance}
-                      disabled={activeCandidate.currentStage >= 6}
-                      className="px-2 py-1 text-xs font-bold rounded-lg bg-brand-primary hover:bg-brand-secondary text-white disabled:opacity-40 shadow-sm flex items-center gap-1 transition-colors"
-                    >
-                      <span>Advance</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 ml-auto">
-                  <span className="text-[10px] text-slate-400 font-medium hidden sm:inline">Override:</span>
-                  <select
-                    value={activeCandidate.currentStage}
-                    onChange={(e) => handleSetStage(parseInt(e.target.value, 10) as StageNumber)}
-                    className="text-xs font-semibold py-1 px-2.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none"
-                  >
-                    {activeCandidate.stages.map((st) => (
-                      <option key={st.number} value={st.number}>
-                        Stage {st.number}: {st.title} {st.number >= 5 ? '(Gated)' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Horizontal SaaS Tabs Navigation (4 Focused Tabs) */}
-            <div className="flex items-center gap-2 border-b border-slate-200 dark:border-white/[0.08] overflow-x-auto pb-1">
-              {([
-                ['overview', '1. Overview & KYC', activeCandidate.kycStatus === 'submitted' || activeCandidate.accountStatus === 'pending_approval'],
-                ['documents', `2. Candidate Documents (${candidateKycDocs.length})`, candidateKycDocs.filter((d) => d.status === 'pending' || d.status === 'signed_pending_review').length],
-                ['dispatched', '3. Dispatched Docs & Payments', dispatchedDocs.filter((d) => d.status === 'signed_pending_review').length],
-                ['interviews', '4. Interviews, Support & Account', activeCandidate.processMeta?.messages?.filter((m) => (m.sender === 'candidate' || m.senderRole === 'candidate') && !m.read).length || false],
-              ] as [AdminTab, string, boolean | number][]).map(([tabKey, tabTitle, badge]) => {
-                const isCurrent = activeTab === tabKey;
-                return (
-                  <button
-                    key={tabKey}
-                    type="button"
-                    onClick={() => setActiveTab(tabKey)}
-                    className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2 whitespace-nowrap border ${
-                      isCurrent
-                        ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-950 border-transparent shadow-sm'
-                        : 'bg-white/80 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 border-slate-200/80 dark:border-white/[0.06] hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>{tabTitle}</span>
-                    {typeof badge === 'number' && badge > 0 && (
-                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                        isCurrent
-                          ? 'bg-emerald-500 text-white dark:text-slate-950'
-                          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                      }`}>
-                        {badge}
-                      </span>
-                    )}
-                    {typeof badge === 'boolean' && badge && (
-                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* 3. Tab Contents */}
-            {/* TAB 1: OVERVIEW & KYC (Streamlined CSS Grid Layout) */}
-            {activeTab === 'overview' && (
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-in">
-                {/* Top Banner (lg:col-span-3): Compact Single-Row Account Verification */}
-                <div className="lg:col-span-3 rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-slate-900/90 p-4 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 shrink-0">
-                    <span className={`p-2 rounded-xl ${
-                      activeCandidate.accountStatus === 'approved'
-                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                    }`}>
-                      {activeCandidate.accountStatus === 'approved' ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
-                    </span>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
-                          Account Verification
-                        </h3>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                          activeCandidate.accountStatus === 'approved'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : activeCandidate.accountStatus === 'pending_approval'
-                            ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                            : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                        }`}>
-                          {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus) ? 'On Hold' : activeCandidate.accountStatus.replace('_', ' ')}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 xl:justify-end">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">Sponsor:</span>
-                      <input
-                        type="text"
-                        value={sponsorCodeInput}
-                        onChange={(e) => setSponsorCodeInput(e.target.value)}
-                        placeholder="#944135"
-                        className="w-full sm:w-28 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 shrink-0">Case ID:</span>
-                      <input
-                        type="text"
-                        value={caseOrderIdInput}
-                        onChange={(e) => setCaseOrderIdInput(e.target.value)}
-                        placeholder="SB6-..."
-                        className="w-full sm:w-40 px-2.5 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={handleApproveAccount}
-                        className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Approve Account</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => activeCandidate.accountStatus === 'approved' ? setIsHoldModalOpen(true) : setIsRejectAccountModalOpen(true)}
-                        className="px-3.5 py-1.5 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-1.5 transition-colors"
-                      >
-                        <PauseCircle className="w-3.5 h-3.5" />
-                        <span>Hold</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Left Card (lg:col-span-1): Identity & KYC */}
-                <div className="lg:col-span-1 bg-white dark:bg-slate-900/90 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-4 flex flex-col justify-between">
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-3">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
-                        <UserCheck className="w-4 h-4 text-blue-500" />
-                        <span>Identity &amp; KYC</span>
-                      </h4>
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase ${
-                          activeCandidate.kycStatus === 'verified'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                            : activeCandidate.kycStatus === 'submitted'
-                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                            : activeCandidate.kycStatus === 'rejected'
-                            ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                            : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
-                      >
-                        {activeCandidate.kycStatus}
-                      </span>
-                    </div>
-
-                    {/* Biometric Avatar + Primary Identity */}
-                    <div className="flex items-center gap-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 border border-slate-200/60 dark:border-white/5">
-                      <div className="h-16 w-14 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-100 dark:border-slate-700 dark:bg-slate-900">
-                        {activeCandidate.avatarUrl ? (
-                          <img src={activeCandidate.avatarUrl} alt={`${activeCandidate.name} biometric avatar`} className="h-full w-full object-cover" />
-                        ) : (
-                          <div className="flex h-full items-center justify-center text-[10px] text-slate-500">No photo</div>
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">{activeCandidate.name}</div>
-                        <div className="text-xs text-slate-500 font-mono mt-0.5">{activeCandidate.passportNumber}</div>
-                        <div className="text-[11px] text-slate-400 truncate mt-0.5">{activeCandidate.email}</div>
-                      </div>
-                    </div>
-
-                    {/* Statutory Identity Fields */}
-                    <div className="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs">
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Date of Birth</span>
-                        <span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.dob || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Nationality</span>
-                        <span className="text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.nationality || 'Nepalese'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Passport Expiry</span>
-                        <span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{activeCandidate.passportExpiry || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Citizenship No.</span>
-                        <span className="font-mono text-slate-800 dark:text-slate-200 font-medium">{extendedKyc.citizenship_number || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Mobile Phone</span>
-                        <span className="font-mono text-slate-700 dark:text-slate-300">{activeCandidate.phone || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">National ID / NIN</span>
-                        <span className="font-mono text-slate-700 dark:text-slate-300">{extendedKyc.national_id_nin || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Father&apos;s Name</span>
-                        <span className="text-slate-700 dark:text-slate-300">{extendedKyc.father_name || 'N/A'}</span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Mother&apos;s Name</span>
-                        <span className="text-slate-700 dark:text-slate-300">{extendedKyc.mother_name || 'N/A'}</span>
-                      </div>
-                      <div className="col-span-2">
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Permanent Address</span>
-                        <span className="text-slate-700 dark:text-slate-300">{activeCandidate.permanentAddress || 'N/A'}</span>
-                      </div>
-                    </div>
+                      {(extendedKyc.work_skills_summary || activeCandidate.workExperienceSummary) && (
+                        <div className="sm:col-span-2 lg:col-span-3">
+                          <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">Work Experience &amp; Skills Summary</dt>
+                          <dd className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed mt-1">
+                            {extendedKyc.work_skills_summary || activeCandidate.workExperienceSummary}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
 
                     {activeCandidate.kycNote && (
-                      <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300">
-                        <strong>KYC Note:</strong> {activeCandidate.kycNote}
+                      <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200">
+                        <strong className="text-amber-900 dark:text-amber-100">KYC Coordinator Feedback:</strong> {activeCandidate.kycNote}
                       </div>
                     )}
 
-                    {/* Preset Rejection Chips */}
-                    <div className="space-y-1.5 pt-1">
-                      <span className="text-[10px] font-bold text-slate-400 uppercase block">Quick Rejection Presets:</span>
-                      <div className="flex flex-wrap gap-1.5">
+                    {/* Stage-Aware Dynamic Guidance Copy */}
+                    <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          {stageGuidance.title}
+                        </span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800">
+                          {stageGuidance.badge}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {stageGuidance.body}
+                      </p>
+                    </div>
+
+                    {/* Quick Rejection Presets + Primary KYC Verification Actions */}
+                    <div className="space-y-4 pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase mr-1">
+                          Quick Correction Presets:
+                        </span>
                         {['Blurry ID', 'Expired Passport', 'Europass CV Required', 'Name / DOB Mismatch'].map((reason) => (
                           <button
                             key={reason}
@@ -1751,621 +1653,490 @@ Please log in to complete your KYC declaration and review official documents.`;
                               setKycRejectionNote(reason);
                               setIsRejectKycModalOpen(true);
                             }}
-                            className="rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800/60 px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:text-slate-300 hover:border-red-300 dark:hover:border-red-500/40 transition-colors"
+                            className={`rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-rose-400/60 hover:text-rose-600 dark:hover:text-rose-300 transition-colors ${focusClass}`}
                           >
                             {reason}
                           </button>
                         ))}
                       </div>
-                    </div>
-                  </div>
 
-                  {/* Approve KYC / Flag Reject Buttons */}
-                  <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-100 dark:border-white/[0.08]">
-                    <button
-                      type="button"
-                      onClick={handleApproveKyc}
-                      className="py-2 px-3 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Approve KYC</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIsRejectKycModalOpen(true)}
-                      className="py-2 px-3 text-xs font-bold rounded-xl border border-red-300 dark:border-red-500/40 bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      <span>Flag / Reject</span>
-                    </button>
-                  </div>
-                </div>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => void copyCandidateCard(activeCandidate)}
+                          className={`px-4 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-colors ${focusClass}`}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy WhatsApp Card</span>
+                        </button>
 
-                {/* Right Card (lg:col-span-2): Employer Sponsorship & Internal Notes */}
-                <div className="lg:col-span-2 bg-white dark:bg-slate-900/90 rounded-2xl p-5 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-5 flex flex-col justify-between">
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-3">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
-                        <Building2 className="w-4 h-4 text-emerald-500" />
-                        <span>Employer Sponsorship &amp; Internal CRM Notes</span>
-                      </h4>
-                      <button
-                        type="button"
-                        onClick={() => setIsContractGeneratorOpen(true)}
-                        className="text-xs font-bold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-1"
-                      >
-                        <PenTool className="w-3 h-3" />
-                        <span>Generate Contract</span>
-                      </button>
-                    </div>
-
-                    {/* Employer & Scheme Details Grid */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs bg-slate-50 dark:bg-slate-950/40 p-4 rounded-xl border border-slate-200/70 dark:border-white/[0.06]">
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Assigned Employer</span>
-                        <span className="font-bold text-slate-900 dark:text-slate-100 mt-0.5 block">
-                          {activeCandidate.employer?.name || 'AgroNord A/S'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Sponsor Code</span>
-                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 block">
-                          {activeCandidate.employer?.sponsorCode || '#944135'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">SIRI Case Order ID</span>
-                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200 mt-0.5 block">
-                          {activeCandidate.siriCaseOrder?.caseOrderId || 'Pending'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Visa Placement Scheme</span>
-                        <span className="text-slate-800 dark:text-slate-200 font-medium mt-0.5 block">
-                          {activeCandidate.jobTitle}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Education Level</span>
-                        <span className="text-slate-700 dark:text-slate-300 mt-0.5 block">
-                          {extendedKyc.education_level || 'Vocational Certificate'}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Relevant Experience</span>
-                        <span className="text-slate-700 dark:text-slate-300 mt-0.5 block">
-                          {extendedKyc.work_experience_years ? `${extendedKyc.work_experience_years} years` : '3+ years'}
-                        </span>
-                      </div>
-                      <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-slate-200/60 dark:border-white/[0.06]">
-                        <span className="text-[10px] text-slate-400 uppercase block font-semibold">Work Experience &amp; Skills Summary</span>
-                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">
-                          {extendedKyc.work_skills_summary || activeCandidate.workExperienceSummary || 'Certified field agriculturist with greenhouse & seasonal harvesting qualifications.'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Internal Coordinator CRM Notes & Priority */}
-                    <div className="space-y-3 pt-1">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                          Dossier Priority
-                          <select
-                            value={crmPriority}
-                            onChange={(e) => setCrmPriority(e.target.value)}
-                            className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:border-emerald-500 focus:outline-none"
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => setIsRejectKycModalOpen(true)}
+                            className={`px-4 py-2 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-1.5 transition-colors ${focusClass}`}
                           >
-                            <option value="Normal">Normal</option>
-                            <option value="High">High</option>
-                            <option value="Urgent">Urgent</option>
-                          </select>
-                        </label>
-                        <div className="sm:col-span-2 flex items-end justify-end">
-                          <span className="text-[11px] text-slate-400">
-                            Internal CRM notes are visible only to coordinators and agency staff.
+                            <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                            <span>Flag / Reject KYC</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleApproveKyc}
+                            className={`px-5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors ${focusClass}`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Approve KYC Clearance</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* TAB 2: CANDIDATE DOCUMENTS (KYC / STATUTORY FILES) */}
+              {activeTab === 'documents' && (
+                <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 shadow-sm border border-slate-200 dark:border-slate-800 space-y-4 animate-fade-in">
+              {/* TAB 2: CANDIDATE DOCUMENTS LIST */}
+                    <div className="flex flex-col md:flex-row gap-4 items-start">
+                      {/* Sub-pane A: Candidate Documents List */}
+                      <div className="w-full md:w-72 shrink-0 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 pr-0 md:pr-4 pb-4 md:pb-0">
+                        <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+                          <span className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                            Candidate KYC Files ({candidateKycDocs.length})
                           </span>
+                          <button
+                            type="button"
+                            onClick={openDispatchModal}
+                            className={`text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline rounded px-1 ${focusClass}`}
+                          >
+                            + Dispatch Doc
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5 max-h-[550px] overflow-y-auto pr-1 custom-scrollbar">
+                          {candidateKycDocs.map((d) => {
+                            const isDocActive = d.id === (activeDoc?.id || '');
+                            return (
+                              <div
+                                key={d.id}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => setSelectedDocId(d.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    setSelectedDocId(d.id);
+                                  }
+                                }}
+                                className={`p-2.5 rounded-xl border transition-all cursor-pointer ${focusClass} ${
+                                  isDocActive
+                                    ? 'bg-indigo-50/70 dark:bg-slate-800 border-indigo-300 dark:border-slate-600 border-l-4 border-l-indigo-600 dark:border-l-indigo-400'
+                                    : 'bg-slate-50/60 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <div className="min-w-0">
+                                    <span className="font-bold text-xs text-slate-900 dark:text-white block truncate">
+                                      {d.title}
+                                    </span>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5 truncate">
+                                      {d.docId} &middot; {d.authority}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0 ${
+                                      d.status === 'verified'
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                        : d.status === 'signed_pending_review'
+                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                                        : d.status === 'rejected'
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {d.status}
+                                  </span>
+                                </div>
+
+                                {d.signatureDataUrl && (
+                                  <div className="mt-1.5 flex items-center gap-1 text-[9px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                    <CheckCircle className="w-3 h-3" />
+                                    <span>Candidate Signed</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          {candidateKycDocs.length === 0 && (
+                            <div className="text-center py-8 text-xs text-slate-500 dark:text-slate-400">
+                              No candidate documents uploaded yet.
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                        Internal Coordinator CRM Notes
-                        <textarea
-                          rows={4}
-                          value={crmNotes}
-                          onChange={(e) => setCrmNotes(e.target.value)}
-                          placeholder="Enter private caseworker verification logs, employer phone check notes, or next follow-up reminders..."
-                          className="mt-1.5 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white dark:bg-slate-950 px-3.5 py-2.5 text-xs text-slate-900 dark:text-slate-100 focus:border-emerald-500 focus:outline-none"
-                        />
-                      </label>
+                      {/* Sub-pane B: Document Inspector */}
+                      <div className="flex-1 min-w-0 space-y-3">
+                        {activeDoc ? (
+                          <div className="space-y-3">
+                            {/* Inspector Top Controls */}
+                            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                              <div>
+                                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                                  {activeDoc.title}
+                                </h3>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                                  ID: {activeDoc.docId} &middot; Issuer: {activeDoc.authority} &middot; Category: {activeDoc.category}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap ml-auto">
+                                <div className="flex items-center gap-1 mr-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomLevel(Math.max(50, zoomLevel - 15))}
+                                    aria-label="Zoom out document preview"
+                                    title="Zoom Out"
+                                    className={`p-1 rounded text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 ${focusClass}`}
+                                  >
+                                    <ZoomOut className="w-3.5 h-3.5" />
+                                  </button>
+                                  <span className="text-[10px] font-mono font-bold px-1 text-slate-700 dark:text-slate-200">{zoomLevel}%</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setZoomLevel(Math.min(200, zoomLevel + 15))}
+                                    aria-label="Zoom in document preview"
+                                    title="Zoom In"
+                                    className={`p-1 rounded text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 ${focusClass}`}
+                                  >
+                                    <ZoomIn className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setRotationAngle((rotationAngle + 90) % 360)}
+                                    aria-label="Rotate document preview 90 degrees"
+                                    title="Rotate 90deg"
+                                    className={`p-1 rounded text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 ${focusClass}`}
+                                  >
+                                    <RotateCw className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setIsLightboxOpen(true)}
+                                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 ${focusClass}`}
+                                >
+                                  <Maximize2 className="w-3.5 h-3.5 text-indigo-500" />
+                                  <span className="hidden sm:inline">Split-View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveDocForFullPreview(activeDoc)}
+                                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 ${focusClass}`}
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadDoc(activeDoc)}
+                                  className={`px-2.5 py-1 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 ${focusClass}`}
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>PDF</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Document Content Display Box */}
+                            <div className="relative border border-slate-200 dark:border-slate-800 rounded-xl p-4 bg-slate-50 dark:bg-slate-950/70 min-h-[260px] max-h-[460px] overflow-auto custom-scrollbar flex flex-col justify-between">
+                              <div
+                                style={{
+                                  transform: `scale(${zoomLevel / 100}) rotate(${rotationAngle}deg)`,
+                                  transformOrigin: 'top center',
+                                  transition: 'transform 0.2s ease',
+                                }}
+                                className="space-y-3"
+                              >
+                                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
+                                  <div>
+                                    <span className="font-bold text-xs text-slate-900 dark:text-white">
+                                      {activeDoc.title}
+                                    </span>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                                      File: {activeDoc.filename}
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`text-[9px] font-bold px-2 py-0.5 rounded-md uppercase ${
+                                      activeDoc.status === 'verified'
+                                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                                        : activeDoc.status === 'signed_pending_review'
+                                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300'
+                                        : activeDoc.status === 'rejected'
+                                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {activeDoc.status}
+                                  </span>
+                                </div>
+
+                                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                                  {activeDoc.body ||
+                                    `Official statutory document record issued under Danish Green Sector labor agreements. File: ${activeDoc.filename}`}
+                                </p>
+
+                                {activeDoc.fileUrl && (
+                                  /\.(pdf|html?)($|\?)/i.test(activeDoc.filename) || activeDoc.fileType === 'application/pdf'
+                                    ? <iframe title={`${activeDoc.title} preview`} src={activeDoc.fileUrl} className="mt-3 h-80 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white" />
+                                    : <img src={activeDoc.fileUrl} alt={`${activeDoc.title} uploaded file`} className="mt-3 max-h-80 max-w-full rounded-xl border border-slate-200 dark:border-slate-700 object-contain mx-auto" />
+                                )}
+
+                                {activeDoc.signatureDataUrl && (
+                                  <div className="mt-3 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3">
+                                    <div>
+                                      <span className="text-xs font-bold text-emerald-800 dark:text-emerald-200 block">
+                                        Candidate Electronic Signature Attached
+                                      </span>
+                                      <span className="text-[10px] text-emerald-700 dark:text-slate-300">
+                                        Signer: {activeDoc.signerLegalName || activeCandidate.name} &middot; Date: {activeDoc.signedAt ? new Date(activeDoc.signedAt).toLocaleString() : 'Recent'}
+                                      </span>
+                                    </div>
+                                    <div className="p-1 bg-white rounded-lg border border-slate-200 dark:border-slate-700 shrink-0">
+                                      <img
+                                        src={activeDoc.signatureDataUrl}
+                                        alt="Signature"
+                                        className="max-h-8 object-contain"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Inspector Bottom Action Controls */}
+                            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Preset:</span>
+                                {['Blurry Scan', 'Missing Signature', 'Expired Document'].map((chip) => (
+                                  <button
+                                    key={chip}
+                                    type="button"
+                                    onClick={() => {
+                                      setRejectDocReason('custom');
+                                      setCustomRejectDocReason(chip);
+                                      setIsRejectDocModalOpen(true);
+                                    }}
+                                    className={`px-2 py-0.5 text-[10px] rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors ${focusClass}`}
+                                  >
+                                    {chip}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center gap-2 ml-auto">
+                                <button
+                                  type="button"
+                                  onClick={() => setIsRejectDocModalOpen(true)}
+                                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors ${focusClass}`}
+                                >
+                                  Reject / Re-upload
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleVerifyDocument}
+                                  className={`px-4 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5 transition-colors ${focusClass}`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Verify Document</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-center py-12 text-xs text-slate-500 dark:text-slate-400">
+                            No document selected.
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
+                )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-white/[0.08]">
-                    <button
-                      type="button"
-                      onClick={() => void copyCandidateCard(activeCandidate)}
-                      className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy WhatsApp Card</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isSavingCrm}
-                      onClick={() => void handleSaveOverviewCrm()}
-                      className="px-5 py-2 text-xs font-bold rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50"
-                    >
-                      <CheckCircle className="w-3.5 h-3.5" />
-                      <span>{isSavingCrm ? 'Saving CRM...' : 'Quick-Save CRM Notes & Priority'}</span>
-                    </button>
+                {/* TAB 3: DISPATCHED DOCS & PAYMENTS */}
+                {activeTab === 'dispatched' && (
+                  <div className="space-y-4 animate-fade-in">
+                    <AdminCaseTools
+                      candidate={activeCandidate}
+                      actor={user.name}
+                      activeTab="dispatched"
+                      onOpenDispatchModal={openDispatchModal}
+                    />
                   </div>
-                </div>
-              </div>
-            )}
+                )}
 
-            {/* TAB 2: CANDIDATE DOCUMENTS (KYC / STATUTORY FILES) */}
-            {activeTab === 'documents' && (
-              <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-4 animate-fade-in">
-                <div className="flex flex-col md:flex-row gap-4 items-start">
-                  {/* Sub-pane A: Candidate Documents List */}
-                  <div className="w-full md:w-80 shrink-0 space-y-2 border-b md:border-b-0 md:border-r border-slate-200 dark:border-white/[0.08] pr-0 md:pr-4 pb-4 md:pb-0">
-                    <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-white/[0.08]">
-                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                        Candidate KYC Files ({candidateKycDocs.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={openDispatchModal}
-                        className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
-                      >
-                        + Dispatch Doc
-                      </button>
-                    </div>
+                {/* TAB 4: INTERVIEWS & ACCOUNT */}
+                {activeTab === 'interviews' && (
+                  <div className="space-y-5 animate-fade-in">
+                    <AdminCaseTools candidate={activeCandidate} actor={user.name} activeTab="interviews" />
 
-                    <div className="space-y-1.5 max-h-[550px] overflow-y-auto pr-1 custom-scrollbar">
-                      {candidateKycDocs.map((d) => {
-                        const isDocActive = d.id === (activeDoc?.id || '');
-                        return (
-                          <div
-                            key={d.id}
-                            onClick={() => setSelectedDocId(d.id)}
-                            className={`p-2.5 rounded-xl border transition-all cursor-pointer ${
-                              isDocActive
-                                ? 'bg-emerald-500/10 dark:bg-emerald-950/40 border-emerald-500/50 ring-1 ring-emerald-500/40'
-                                : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200/80 dark:border-white/5 hover:border-slate-300 dark:hover:border-white/20'
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Account Access Controls */}
+                      <div className="bg-white dark:bg-slate-900 rounded-xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+                        <div className="border-b border-slate-200 dark:border-slate-800 pb-2 flex items-center justify-between">
+                          <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
+                            <Key className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>Account &amp; Security Controls</span>
+                          </h3>
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase border ${
+                              activeCandidate.accountStatus === 'approved'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                : activeCandidate.accountStatus === 'pending_approval'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
+                                : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
                             }`}
                           >
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className="min-w-0">
-                                <span className="font-bold text-xs text-slate-800 dark:text-slate-200 block truncate">
-                                  {d.title}
-                                </span>
-                                <div className="text-[10px] text-slate-400 font-mono mt-0.5 truncate">
-                                  {d.docId} &middot; {d.authority}
-                                </div>
-                              </div>
-                              <span
-                                className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase shrink-0 ${
-                                  d.status === 'verified'
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                    : d.status === 'signed_pending_review'
-                                    ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                                    : d.status === 'rejected'
-                                    ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                }`}
-                              >
-                                {d.status}
-                              </span>
-                            </div>
-
-                            {d.signatureDataUrl && (
-                              <div className="mt-1.5 flex items-center gap-1 text-[9px] text-emerald-600 dark:text-emerald-400 font-medium">
-                                <CheckCircle className="w-3 h-3" />
-                                <span>Candidate Signed</span>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {candidateKycDocs.length === 0 && (
-                        <div className="text-center py-8 text-xs text-slate-400">
-                          No candidate documents uploaded yet.
+                            {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus)
+                              ? 'On Hold / Suspended'
+                              : activeCandidate.accountStatus}
+                          </span>
                         </div>
-                      )}
-                    </div>
-                  </div>
 
-                  {/* Sub-pane B: Document Inspector */}
-                  <div className="flex-1 min-w-0 space-y-3">
-                    {activeDoc ? (
-                      <div className="space-y-3">
-                        {/* Inspector Top Controls */}
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-white/[0.08] pb-2">
+                        <div className="space-y-2 text-xs">
                           <div>
-                            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                              {activeDoc.title}
-                            </h3>
-                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                              ID: {activeDoc.docId} &middot; Issuer: {activeDoc.authority} &middot; Category: {activeDoc.category}
-                            </div>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase block font-semibold">Registered Email</span>
+                            <span className="font-mono text-slate-900 dark:text-slate-100">{activeCandidate.email}</span>
                           </div>
 
-                          <div className="flex items-center gap-1.5 flex-wrap ml-auto">
-                            <div className="flex items-center gap-1 mr-2 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-white/10">
-                              <button
-                                type="button"
-                                onClick={() => setZoomLevel(Math.max(50, zoomLevel - 15))}
-                                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-                                title="Zoom Out"
-                              >
-                                <ZoomOut className="w-3.5 h-3.5" />
-                              </button>
-                              <span className="text-[10px] font-mono font-bold px-1 text-slate-700 dark:text-slate-300">{zoomLevel}%</span>
-                              <button
-                                type="button"
-                                onClick={() => setZoomLevel(Math.min(200, zoomLevel + 15))}
-                                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-                                title="Zoom In"
-                              >
-                                <ZoomIn className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setRotationAngle((rotationAngle + 90) % 360)}
-                                className="p-1 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 ml-0.5"
-                                title="Rotate 90deg"
-                              >
-                                <RotateCw className="w-3.5 h-3.5" />
-                              </button>
+                          {activeCandidate.accountRejectionReason && activeCandidate.accountStatus === 'rejected' && (
+                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                              <strong>Administrative Hold Reason:</strong> {activeCandidate.accountRejectionReason}
                             </div>
-
-                            <button
-                              type="button"
-                              onClick={() => setIsLightboxOpen(true)}
-                              className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-sky-50 dark:bg-sky-950/40 border border-sky-300 dark:border-sky-800 text-sky-800 dark:text-sky-300 hover:bg-sky-100 flex items-center gap-1"
-                              title="Split-View Inspector"
-                            >
-                              <Maximize2 className="w-3.5 h-3.5" />
-                              <span className="hidden sm:inline">Split-View</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setActiveDocForFullPreview(activeDoc)}
-                              className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-emerald-500 flex items-center gap-1"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>View</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadDoc(activeDoc)}
-                              className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 text-slate-700 dark:text-slate-300 hover:border-emerald-500 flex items-center gap-1"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>PDF</span>
-                            </button>
-                          </div>
+                          )}
                         </div>
 
-                        {/* Document Content Display Box */}
-                        <div className="relative border border-slate-200 dark:border-white/[0.08] rounded-2xl p-4 bg-slate-50 dark:bg-slate-950/60 min-h-[260px] max-h-[460px] overflow-auto custom-scrollbar flex flex-col justify-between">
-                          <div
-                            style={{
-                              transform: `scale(${zoomLevel / 100}) rotate(${rotationAngle}deg)`,
-                              transformOrigin: 'top center',
-                              transition: 'transform 0.2s ease',
-                            }}
-                            className="space-y-3"
+                        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                          {activeCandidate.accountStatus === 'approved' ? (
+                            <button
+                              type="button"
+                              onClick={() => setIsHoldModalOpen(true)}
+                              className={`w-full py-2 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors ${focusClass}`}
+                            >
+                              <PauseCircle className="w-3.5 h-3.5 text-amber-500" />
+                              <span>Put Account on Administrative Hold</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleReactivateAccount}
+                              className={`w-full py-2 px-3 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center gap-1.5 transition-colors ${focusClass}`}
+                            >
+                              <PlayCircle className="w-3.5 h-3.5" />
+                              <span>Reactivate &amp; Unlock Portal Access</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={handleSendPasswordReset}
+                            disabled={isSendingPasswordReset}
+                            className={`w-full py-2 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${focusClass}`}
                           >
-                            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/[0.08] pb-2">
-                              <div>
-                                <span className="font-extrabold text-xs text-slate-900 dark:text-slate-100">
-                                  {activeDoc.title}
-                                </span>
-                                <div className="text-[10px] text-slate-400 font-mono">
-                                  File: {activeDoc.filename}
-                                </div>
-                              </div>
-                              <span
-                                className={`text-[9px] font-bold px-2 py-0.5 rounded-md uppercase ${
-                                  activeDoc.status === 'verified'
-                                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                                    : activeDoc.status === 'signed_pending_review'
-                                    ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                                    : activeDoc.status === 'rejected'
-                                    ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                }`}
-                              >
-                                {activeDoc.status}
-                              </span>
-                            </div>
-
-                            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                              {activeDoc.body ||
-                                `Official statutory document record issued under Danish Green Sector labor agreements. File: ${activeDoc.filename}`}
-                            </p>
-
-                            {activeDoc.fileUrl && (
-                              /\.(pdf|html?)($|\?)/i.test(activeDoc.filename) || activeDoc.fileType === 'application/pdf'
-                                ? <iframe title={`${activeDoc.title} preview`} src={activeDoc.fileUrl} className="mt-3 h-80 w-full rounded-xl border border-slate-300 dark:border-white/10 bg-white" />
-                                : <img src={activeDoc.fileUrl} alt={`${activeDoc.title} uploaded file`} className="mt-3 max-h-80 max-w-full rounded-xl border border-slate-300 dark:border-white/10 object-contain mx-auto" />
+                            {isSendingPasswordReset ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                            ) : (
+                              <Key className="w-3.5 h-3.5 text-indigo-500" />
                             )}
+                            <span>{isSendingPasswordReset ? 'Sending Reset Instructions...' : 'Send Password Reset Email'}</span>
+                          </button>
 
-                            {/* Electronic signature proof */}
-                            {activeDoc.signatureDataUrl && (
-                              <div className="mt-3 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-3">
-                                <div>
-                                  <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 block">
-                                    Candidate Electronic Signature Attached
-                                  </span>
-                                  <span className="text-[10px] text-slate-500">
-                                    Signer: {activeDoc.signerLegalName || activeCandidate.name} &middot; Date: {activeDoc.signedAt ? new Date(activeDoc.signedAt).toLocaleString() : 'Recent'}
-                                  </span>
-                                </div>
-                                <div className="p-1 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 shrink-0">
-                                  <img
-                                    src={activeDoc.signatureDataUrl}
-                                    alt="Signature"
-                                    className="max-h-8 object-contain"
-                                  />
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Inspector Bottom Action Controls */}
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-white/[0.08]">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-[10px] font-bold text-slate-400 uppercase">Preset:</span>
-                            {['Blurry Scan', 'Missing Signature', 'Expired Document'].map((chip) => (
-                              <button
-                                key={chip}
-                                type="button"
-                                onClick={() => {
-                                  setRejectDocReason('custom');
-                                  setCustomRejectDocReason(chip);
-                                  setIsRejectDocModalOpen(true);
-                                }}
-                                className="px-2 py-0.5 text-[10px] rounded-md border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 transition-colors"
-                              >
-                                {chip}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="flex items-center gap-2 ml-auto">
-                            <button
-                              type="button"
-                              onClick={() => setIsRejectDocModalOpen(true)}
-                              className="px-3 py-1.5 text-xs font-bold rounded-xl border border-red-300 bg-white dark:bg-slate-800 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                            >
-                              Reject / Re-upload
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleVerifyDocument}
-                              className="px-4 py-1.5 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1.5"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Verify Document</span>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void copyCandidateCard(activeCandidate)}
+                            className={`w-full py-2 px-3 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors ${focusClass}`}
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Copy Onboarding Credentials Card</span>
+                          </button>
                         </div>
                       </div>
-                    ) : (
-                      <div className="text-center py-12 text-xs text-slate-400">
-                        No document selected.
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
 
-            {/* TAB 3: DISPATCHED DOCS & PAYMENTS */}
-            {activeTab === 'dispatched' && (
-              <div className="space-y-4 animate-fade-in">
-                <AdminCaseTools
-                  candidate={activeCandidate}
-                  actor={user.name}
-                  activeTab="dispatched"
-                  onOpenDispatchModal={openDispatchModal}
-                />
-              </div>
-            )}
-
-            {/* TAB 4: INTERVIEWS, SUPPORT & ACCOUNT */}
-            {activeTab === 'interviews' && (
-              <div className="space-y-6 animate-fade-in">
-                <AdminCaseTools candidate={activeCandidate} actor={user.name} activeTab="interviews" />
-
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                {/* Timeline Column (8 cols) */}
-                <div className="md:col-span-8 bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-                  <div className="flex items-center justify-between border-b border-slate-100 dark:border-white/[0.08] pb-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                      Chronological Consular &amp; Agency Audit Trail
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      {activeCandidate.auditLog?.length || 0} events
-                    </span>
-                  </div>
-
-                  <div className="space-y-2 max-h-[500px] overflow-y-auto pr-1 custom-scrollbar">
-                    {activeCandidate.auditLog && activeCandidate.auditLog.length > 0 ? (
-                      activeCandidate.auditLog.map((log) => (
-                        <div key={log.id} className="text-xs p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-white/5 space-y-1">
-                          <div className="flex items-center justify-between gap-1 text-[11px]">
-                            <strong className="text-slate-900 dark:text-slate-100 font-bold">{log.action}</strong>
-                            <span className="text-slate-400 text-[10px]">
-                              {new Date(log.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
-                            </span>
+                      {/* Danger Zone Card */}
+                      <div className="bg-rose-50/50 dark:bg-rose-950/20 rounded-xl p-4 sm:p-5 border border-rose-200 dark:border-rose-900/50 shadow-sm space-y-3 flex flex-col justify-between">
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-2 text-rose-700 dark:text-rose-300">
+                            <ShieldAlert className="w-4 h-4 shrink-0" />
+                            <h3 className="text-xs font-bold uppercase tracking-wider">
+                              Danger Zone &middot; Irreversible
+                            </h3>
                           </div>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
-                            {log.details}
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            Permanently delete this candidate from Supabase Cloud Storage, database tables, and authentication records.
                           </p>
-                          <div className="text-[9px] text-slate-400">
-                            Logged by: <span className="font-medium text-slate-500 dark:text-slate-300">{log.actor}</span>
-                          </div>
                         </div>
-                      ))
-                    ) : (
-                      <div className="text-center py-8 text-xs text-slate-400">
-                        No logged events yet.
-                      </div>
-                    )}
-                  </div>
-                </div>
 
-                {/* Account Settings & Danger Zone Column (4 cols) */}
-                <div className="md:col-span-4 space-y-3">
-                  {/* Card 1: Account Access Controls */}
-                  <div className="bg-white dark:bg-slate-900/90 rounded-2xl p-4 shadow-sm border border-slate-200 dark:border-white/[0.08] space-y-3">
-                    <div className="border-b border-slate-100 dark:border-white/[0.08] pb-2 flex items-center justify-between">
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
-                        <Key className="w-3.5 h-3.5 text-brand-primary" />
-                        <span>Account &amp; Security Controls</span>
-                      </h4>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md uppercase ${
-                        activeCandidate.accountStatus === 'approved'
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          : activeCandidate.accountStatus === 'pending_approval'
-                          ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                          : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
-                      }`}>
-                        {['rejected', 'suspended', 'hold'].includes(activeCandidate.accountStatus) ? 'On Hold / Suspended' : activeCandidate.accountStatus}
-                      </span>
-                    </div>
-
-                    <div className="space-y-2 text-xs">
-                      <div>
-                        <span className="text-[9px] text-slate-400 uppercase block font-semibold">Registered Email</span>
-                        <span className="font-mono text-slate-800 dark:text-slate-200">{activeCandidate.email}</span>
-                      </div>
-
-                      <div>
-                        <span className="text-[9px] text-slate-400 uppercase block font-semibold">Candidate Portal Link</span>
-                        <a
-                          href="https://denmarkrecruiter.netlify.app/"
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-mono text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 text-[11px]"
-                        >
-                          <span>denmarkrecruiter.netlify.app</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      </div>
-
-                      {activeCandidate.accountRejectionReason && activeCandidate.accountStatus === 'rejected' && (
-                        <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-300">
-                          <strong>Administrative Hold Reason:</strong> {activeCandidate.accountRejectionReason}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-100 dark:border-white/[0.08] space-y-2">
-                      {/* 1. Account Hold / Reactivate Toggle */}
-                      {activeCandidate.accountStatus === 'approved' ? (
                         <button
                           type="button"
-                          onClick={() => setIsHoldModalOpen(true)}
-                          className="w-full py-2 px-3 text-xs font-bold rounded-xl border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/50 flex items-center justify-center gap-1.5 transition-colors"
+                          onClick={() => setIsPermanentDeleteModalOpen(true)}
+                          className={`w-full py-2.5 px-3 text-xs font-bold rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-100/70 dark:bg-rose-950/60 text-rose-700 dark:text-rose-200 hover:bg-rose-200 dark:hover:bg-rose-900/70 flex items-center justify-center gap-1.5 transition-colors ${focusClass}`}
                         >
-                          <PauseCircle className="w-3.5 h-3.5" />
-                          <span>Put Account on Administrative Hold</span>
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete Candidate Permanently</span>
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleReactivateAccount}
-                          className="w-full py-2 px-3 text-xs font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <PlayCircle className="w-3.5 h-3.5" />
-                          <span>Reactivate &amp; Unlock Portal Access</span>
-                        </button>
-                      )}
-
-                      {/* 2. Send Password Reset Email */}
-                      <button
-                        type="button"
-                        onClick={handleSendPasswordReset}
-                        disabled={isSendingPasswordReset}
-                        className="w-full py-2 px-3 text-xs font-bold rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
-                      >
-                        {isSendingPasswordReset ? (
-                          <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-500" />
-                        ) : (
-                          <Key className="w-3.5 h-3.5 text-blue-500" />
-                        )}
-                        <span>{isSendingPasswordReset ? 'Sending Reset Instructions...' : 'Send Password Reset Email'}</span>
-                      </button>
-
-                      {/* Copy Login & Onboarding Card */}
-                      <button
-                        type="button"
-                        onClick={() => void copyCandidateCard(activeCandidate)}
-                        className="w-full py-2 px-3 text-xs font-semibold rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy Onboarding Credentials Card</span>
-                      </button>
+                      </div>
                     </div>
                   </div>
-
-                  {/* Card 2: Danger Zone Card */}
-                  <div className="bg-red-500/[0.04] dark:bg-red-950/20 rounded-2xl p-4 border border-red-300/60 dark:border-red-900/40 space-y-3">
-                    <div className="flex items-center gap-2 text-red-700 dark:text-red-400">
-                      <ShieldAlert className="w-4 h-4 shrink-0" />
-                      <h4 className="text-xs font-bold uppercase tracking-wider">
-                        Danger Zone &middot; Irreversible
-                      </h4>
-                    </div>
-
-                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
-                      Permanently delete this candidate from storage bucket, database tables, and authentication service.
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={() => setIsPermanentDeleteModalOpen(true)}
-                      className="w-full py-2 px-3 text-xs font-bold rounded-xl border border-red-300 dark:border-red-800/80 bg-white dark:bg-red-950/40 text-red-600 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-900/30 flex items-center justify-center gap-1.5 transition-colors shadow-sm"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Candidate Permanently</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
+                )}
             </div>
-            )}
           </div>
         </div>
       </main>
 
-      {isActivityOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50" onClick={() => setIsActivityOpen(false)}>
-          <aside className="ml-auto flex h-full w-full max-w-lg flex-col bg-white shadow-2xl dark:bg-slate-900" onClick={(event) => event.stopPropagation()}>
-            <div className="flex items-center justify-between border-b border-slate-200 p-4 dark:border-slate-800">
-              <div><h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Global Activity Feed</h2><p className="mt-1 text-[10px] text-slate-500">Latest 25 candidate and agency events</p></div>
-              <button type="button" onClick={() => setIsActivityOpen(false)} aria-label="Close activity feed" className="rounded border p-1.5"><CloseIcon className="h-4 w-4" /></button>
-            </div>
-            <div className="flex-1 space-y-2 overflow-y-auto p-4">
-              {globalActivity.length ? globalActivity.map(({ candidate, log }) => (
-                <button key={`${candidate.id}-${log.id}`} type="button" onClick={() => { selectCandidate(candidate.id); setIsActivityOpen(false); }} className="w-full rounded-md border border-slate-200 p-3 text-left hover:border-emerald-600 dark:border-slate-800">
-                  <div className="flex items-start justify-between gap-2"><strong className="text-xs text-slate-900 dark:text-slate-100">{log.action}</strong><span className="shrink-0 text-[9px] text-slate-500">{new Date(log.timestamp).toLocaleString()}</span></div>
-                  <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">{candidate.name} · {log.details}</p>
-                  <p className="mt-1 text-[9px] text-slate-400">Coordinator: {log.actor}</p>
-                </button>
-              )) : <p className="py-8 text-center text-xs text-slate-500">No activity has been recorded yet.</p>}
-            </div>
-          </aside>
-        </div>
-      )}
+      {/* Mobile Bottom Navigation Bar */}
+      <MobileBottomNav
+        activeMobileSection={activeMobileSection}
+        pendingDispatchedCount={dispatchedPendingCount}
+        onSelectQueue={() => setActiveMobileSection('queue')}
+        onSelectOverview={() => {
+          setActiveMobileSection('overview');
+          setActiveTab('overview');
+        }}
+        onSelectDispatched={() => {
+          setActiveMobileSection('dispatched');
+          setActiveTab('dispatched');
+        }}
+        onOpenDispatch={openDispatchModal}
+      />
+
+      {/* Slide-Over Activity Timeline Drawer */}
+      <ActivityDrawer
+        isOpen={isActivityOpen}
+        onClose={() => setIsActivityOpen(false)}
+        activeCandidate={activeCandidate}
+        globalActivity={globalActivity}
+        onSelectCandidate={(id) => {
+          selectCandidate(id);
+          setActiveMobileSection('overview');
+        }}
+      />
+
+      {/* Slide-Over Coordinator Quick Notes Drawer */}
+      <NotesDrawer
+        isOpen={isNotesOpen}
+        onClose={() => setIsNotesOpen(false)}
+        candidate={activeCandidate}
+        priority={crmPriority}
+        onPriorityChange={setCrmPriority}
+        notes={crmNotes}
+        onNotesChange={setCrmNotes}
+        isSaving={isSavingCrm}
+        onSave={() => void handleSaveOverviewCrm()}
+      />
 
       {/* Reject Document Modal */}
       {isRejectDocModalOpen && (
@@ -2376,7 +2147,12 @@ Please log in to complete your KYC declaration and review official documents.`;
                 <AlertTriangle className="w-4 h-4 text-red-600" />
                 <span>Reject &amp; Request Document Re-upload</span>
               </h3>
-              <button onClick={() => setIsRejectDocModalOpen(false)}>
+              <button
+                type="button"
+                aria-label="Close reject document modal"
+                onClick={() => setIsRejectDocModalOpen(false)}
+                className={`p-1 rounded-lg ${focusClass}`}
+              >
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
@@ -2462,7 +2238,12 @@ Please log in to complete your KYC declaration and review official documents.`;
                 <AlertTriangle className="w-4 h-4 text-red-600" />
                 <span>Reject Account Registration</span>
               </h3>
-              <button onClick={() => setIsRejectAccountModalOpen(false)}>
+              <button
+                type="button"
+                aria-label="Close reject account modal"
+                onClick={() => setIsRejectAccountModalOpen(false)}
+                className={`p-1 rounded-lg ${focusClass}`}
+              >
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
@@ -2508,7 +2289,12 @@ Please log in to complete your KYC declaration and review official documents.`;
                 <AlertCircle className="w-4 h-4 text-red-600" />
                 <span>Flag KYC Clearance for Correction</span>
               </h3>
-              <button onClick={() => setIsRejectKycModalOpen(false)}>
+              <button
+                type="button"
+                aria-label="Close reject KYC modal"
+                onClick={() => setIsRejectKycModalOpen(false)}
+                className={`p-1 rounded-lg ${focusClass}`}
+              >
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
@@ -2567,7 +2353,7 @@ Please log in to complete your KYC declaration and review official documents.`;
       />
 
       {/* Dispatch Document Modal */}
-      <DispatchDocModal
+      <DispatchDocumentModal
         isOpen={isDispatchModalOpen}
         onClose={closeDispatchModal}
         candidate={activeCandidate}
@@ -2632,8 +2418,9 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
               <button
                 type="button"
+                aria-label="Close administrative hold modal"
                 onClick={() => setIsHoldModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600"
+                className={`text-slate-400 hover:text-slate-600 p-1 rounded-lg ${focusClass}`}
               >
                 <CloseIcon className="w-4 h-4" />
               </button>
@@ -2697,11 +2484,12 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
               <button
                 type="button"
+                aria-label="Close permanent deletion modal"
                 onClick={() => {
                   setIsPermanentDeleteModalOpen(false);
                   setDeleteConfirmText('');
                 }}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+                className={`text-slate-400 hover:text-slate-600 p-1 rounded-lg ${focusClass}`}
               >
                 <CloseIcon className="w-4 h-4" />
               </button>
@@ -2812,7 +2600,8 @@ Please log in to complete your KYC declaration and review official documents.`;
           <button
             type="button"
             onClick={clearSelection}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
+            aria-label="Clear selected candidates"
+            className={`p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors ${focusClass}`}
             title="Clear Selection"
           >
             <X className="w-4 h-4" />
@@ -2836,8 +2625,9 @@ Please log in to complete your KYC declaration and review official documents.`;
               </div>
               <button
                 type="button"
+                aria-label="Close bulk notification modal"
                 onClick={() => setIsBulkNoticeModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                className={`text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg ${focusClass}`}
               >
                 <X className="w-4 h-4" />
               </button>

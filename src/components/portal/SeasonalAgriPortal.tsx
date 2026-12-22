@@ -114,17 +114,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
     const targetDoc = candidate.documents.find((d) => d.id === targetReuploadDocId);
     const docName = targetDoc?.title || targetDoc?.name || 'Document';
     try {
-      if (targetDoc?.category === 'subscription_receipt') {
-        await submitServiceFeeReceipt(candidate.id, file, {
-          amount: '€45.00',
-          method: 'Bank Transfer / Remittance',
-          transactionId: `TX-${Date.now().toString().slice(-6)}`,
-          paymentDate: new Date().toISOString().slice(0, 10),
-          remarks: 'Service fee receipt upload',
-        });
-      } else {
         await uploadCoreDocument(candidate.id, docName, targetDoc?.category || 'General', file, targetReuploadDocId);
-      }
       showToast(`Uploaded new file for "${docName}". Caseworker notified.`, 'success');
     } catch {
       const reader = new FileReader();
@@ -159,7 +149,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
             <div className="flex items-center gap-2">
               <span className="text-2xl">🇩🇰</span>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
-                Denbar &amp; Denmark Dashboard
+                Denmark Seasonal Recruitment Dashboard
               </h1>
             </div>
             <div className="inline-block mt-2 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/40">
@@ -388,25 +378,24 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
 
         {/* Dashboard 2-Widget Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Widget 1: Denbar Account */}
+          {/* Widget 1: Sponsorship Overview */}
           <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm flex flex-col justify-between">
             <div>
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mb-2">
-                <span>🏦</span>
-                <span>Denbar Account</span>
+                <span>Sponsorship &amp; Filing</span>
               </div>
-              <div className="text-3xl font-extrabold text-[#0b5e4a] dark:text-emerald-400">
-                {candidate.denbarAccount?.amount || '€900.00'}
+              <div className="text-2xl font-extrabold text-[#0b5e4a] dark:text-emerald-400">
+                Employer Sponsored
               </div>
               <div className="text-xs text-slate-600 dark:text-slate-400 mt-2 space-y-1">
                 <div>
-                  <strong>Status:</strong> {candidate.denbarAccount?.status || 'Funds Awaiting Approval'}
+                  <strong>Status:</strong> Active Case File
                 </div>
                 <div>
-                  <strong>VFS Fee:</strong> {candidate.denbarAccount?.vfsFee || 'Fully Sponsored'}
+                  <strong>Sponsor Code:</strong> #{candidate.employer.sponsorCode.replace(/^#+/, '')}
                 </div>
                 <div>
-                  <strong>Linked To:</strong> {candidate.denbarAccount?.linkedTo || 'Pending Setup'}
+                  <strong>Employer:</strong> {candidate.employer.name}
                 </div>
               </div>
             </div>
@@ -424,10 +413,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
               </div>
               <div className="text-xs text-slate-700 dark:text-slate-300 mt-2 space-y-1">
                 <div>
-                  <strong>Facial Scheduled:</strong> {todayDate || 'Today'} at {candidate.actionRequired?.facialTime || '10:00 AM'}
-                </div>
-                <div>
-                  <strong>Subscription:</strong> {candidate.actionRequired?.subscription || '€45 Pending'}
+                  <strong>Facial Scheduled:</strong> {todayDate || 'Today'} at {candidate.actionRequired?.facialTime || '10:00 AM CET'}
                 </div>
                 <div>
                   <strong>Task:</strong> {candidate.actionRequired?.task || 'Portal Verification'}
@@ -680,16 +666,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
             <span>Quick Actions</span>
           </h3>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <button
-              type="button"
-              onClick={() => setIsSubscriptionModalOpen(true)}
-              className="py-3 px-4 rounded-full font-bold text-xs sm:text-sm bg-amber-500 hover:bg-amber-600 text-white shadow-md transition-all flex items-center justify-center gap-2 active:scale-98"
-            >
-              <CreditCard className="w-4 h-4" />
-              <span>💳 Subscribe €45</span>
-            </button>
-
+          <div className="grid grid-cols-1 gap-3.5">
             <a
               href={
                 candidate.quickActions?.zoomUrl ||
@@ -700,7 +677,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
               className="py-3 px-4 rounded-full font-bold text-xs sm:text-sm bg-[#2D8CFF] hover:bg-[#2075db] text-white shadow-md transition-all flex items-center justify-center gap-2 active:scale-98"
             >
               <Video className="w-4 h-4" />
-              <span>🎥 Join Facial</span>
+              <span>Join Live Video Verification</span>
             </a>
           </div>
 
@@ -715,7 +692,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
 
       {/* Footer */}
       <footer className="text-center text-[11px] text-slate-400 dark:text-slate-600 py-3">
-        Denbar &amp; Denmark Seasonal Scheme &middot; Candidate Portal &middot; {candidate.name} (Sponsor: {candidate.employer.sponsorCode})
+        Denmark Seasonal Recruitment Scheme &middot; Candidate Portal &middot; {candidate.name} (Sponsor: #{candidate.employer.sponsorCode.replace(/^#+/, '')})
       </footer>
 
       {/* Hidden file input for document re-upload */}
@@ -750,7 +727,7 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
             <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-sm">
                 <CreditCard className="w-5 h-5" />
-                <span>Portal Subscription &middot; €45.00</span>
+                <span>Coordinator Fee &amp; Verification Guidance</span>
               </div>
               <button
                 onClick={() => setIsSubscriptionModalOpen(false)}
@@ -762,10 +739,10 @@ export const SeasonalAgriPortal: React.FC<SeasonalAgriPortalProps> = ({ candidat
 
             <div className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
               <p>
-                The <strong>€45 subscription fee</strong> is required to complete final portal KYC and cryptographic file synchronization prior to your scheduled 10:00 AM facial session.
+                Official processing invoices and instructions, when required, appear inside your <strong>Action Requests &amp; Receipts</strong> tab.
               </p>
               <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs">
-                <strong>Important:</strong> Your VFS fee of <strong>€900.00</strong> is fully sponsored by Sponsor #{candidate.employer.sponsorCode.replace(/^#+/, '')} and will be released directly following facial completion.
+                <strong>Sponsor Reference:</strong> #{candidate.employer.sponsorCode.replace(/^#+/, '')}
               </div>
               <p>
                 To settle this fee, please follow the payment instructions provided via SMS or contact your assigned case coordinator directly at:
