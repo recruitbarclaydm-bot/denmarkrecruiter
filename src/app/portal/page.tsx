@@ -18,6 +18,7 @@ import { WelcomeKycModal, WelcomeKycModalMode } from '@/components/portal/Welcom
 import { DispatchedDocAlertModal } from '@/components/portal/DispatchedDocAlertModal';
 import { VerifiedKycDossierView } from '@/components/portal/VerifiedKycDossierView';
 import { OnboardingSignSubmitCard } from '@/components/portal/OnboardingSignSubmitCard';
+import { CvApplicationModal } from '@/components/portal/CvApplicationModal';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
@@ -68,6 +69,7 @@ import {
   Inbox,
   RefreshCw,
   X,
+  Video,
 } from 'lucide-react';
 
 const formatToDateInput = (val?: string): string => {
@@ -221,6 +223,7 @@ export default function CandidatePortalPage() {
   const [activeDocForPreview, setActiveDocForPreview] = useState<DocumentRecord | null>(null);
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [docForSigning, setDocForSigning] = useState<DocumentRecord | null>(null);
+  const [isCvModalOpen, setIsCvModalOpen] = useState(false);
   const [welcomeModalOpen, setWelcomeModalOpen] = useState(false);
   const [welcomeModalMode, setWelcomeModalMode] = useState<WelcomeKycModalMode>('required');
   const [welcomeKycNote, setWelcomeKycNote] = useState<string | undefined>(undefined);
@@ -1269,8 +1272,36 @@ export default function CandidatePortalPage() {
                     <span>Upload Docs ({uploadedRequiredDocsCount}/{requiredCoreSlots.length})</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setIsCvModalOpen(true)}
+                  className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-1.5"
+                >
+                  <FileText className="w-4 h-4" />
+                  <span>
+                    {candidate.processMeta?.cvApplicationStatus === 'submitted'
+                      ? 'Edit Europass CV & Cover Letter Details'
+                      : 'Apply for Europass CV & Cover Letter'}
+                  </span>
+                </button>
               </div>
             </div>
+
+            {candidate.processMeta?.cvApplicationStatus === 'submitted' && (
+              <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-bold flex items-center justify-between gap-3 flex-wrap">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>CV &amp; Cover Letter Details Submitted &mdash; Ready for Admin Dispatch</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsCvModalOpen(true)}
+                  className="text-[11px] font-semibold underline hover:text-white"
+                >
+                  Review / Edit Details
+                </button>
+              </div>
+            )}
 
             {/* 3-Step Visual Progress Track */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
@@ -1863,55 +1894,57 @@ export default function CandidatePortalPage() {
                         </div>
                       )}
 
-                      {/* Step 1 — Download Official Document(s) */}
-                      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div>
-                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                              Step 1 &mdash; Download Official Document{officialAttachments.length > 1 ? `s (${officialAttachments.length} Files)` : ''}
+                      {/* Step 1 — Download Official Document(s) (skipped for interactive onboarding pack which renders its own complete Step 1-3 card) */}
+                      {!(isInteractive && doc.workflowMeta?.documentKind === 'onboarding_signature_pack') && (
+                        <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/70 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                              <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                Step 1 &mdash; Download Official Document{officialAttachments.length > 1 ? `s (${officialAttachments.length} Files)` : ''}
+                              </div>
+                              <p className="text-[11px] text-slate-500 mt-0.5">
+                                {officialAttachments.length > 1
+                                  ? `Open or download all ${officialAttachments.length} official documents attached by your coordinator, review every page, and sign as instructed.`
+                                  : 'Open or download the official document attached by your coordinator, review all pages, and sign as instructed.'}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-slate-500 mt-0.5">
-                              {officialAttachments.length > 1
-                                ? `Open or download all ${officialAttachments.length} official documents attached by your coordinator, review every page, and sign as instructed.`
-                                : 'Open or download the official document attached by your coordinator, review all pages, and sign as instructed.'}
-                            </p>
+                            {officialAttachments.length <= 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  officialAttachments[0]?.storagePath
+                                    ? void handleOpenSignedStorage(officialAttachments[0].storagePath)
+                                    : void previewDocument(doc)
+                                }
+                                className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-sm transition-colors"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download Official File</span>
+                              </button>
+                            )}
                           </div>
-                          {officialAttachments.length <= 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                officialAttachments[0]?.storagePath
-                                  ? void handleOpenSignedStorage(officialAttachments[0].storagePath)
-                                  : void previewDocument(doc)
-                              }
-                              className="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 shadow-sm transition-colors"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download Official File</span>
-                            </button>
+
+                          {officialAttachments.length > 1 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                              {officialAttachments.map((att, idx) => (
+                                <button
+                                  key={`${att.storagePath}-${idx}`}
+                                  type="button"
+                                  onClick={() => void handleOpenSignedStorage(att.storagePath)}
+                                  className="px-3.5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-between gap-2 shadow-sm transition-colors text-left"
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                    <span className="truncate">
+                                      Download Official File {idx + 1}: {att.name}
+                                    </span>
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
-
-                        {officialAttachments.length > 1 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                            {officialAttachments.map((att, idx) => (
-                              <button
-                                key={`${att.storagePath}-${idx}`}
-                                type="button"
-                                onClick={() => void handleOpenSignedStorage(att.storagePath)}
-                                className="px-3.5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-bold flex items-center justify-between gap-2 shadow-sm transition-colors text-left"
-                              >
-                                <span className="flex items-center gap-2 min-w-0">
-                                  <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                                  <span className="truncate">
-                                    Download Official File {idx + 1}: {att.name}
-                                  </span>
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
+                      )}
 
                       {/* Steps 2-4 (Interactive Onboarding Sign & Submit OR File Upload & Submit) OR Submitted Summary */}
                       {isInteractive && doc.workflowMeta?.documentKind === 'onboarding_signature_pack' ? (
@@ -2222,6 +2255,36 @@ export default function CandidatePortalPage() {
                                 Transaction Ref: {doc.transactionRef}
                               </div>
                             )}
+                            {wfStatus === 'approved' && (doc.zoomScheduledAt || doc.zoomLink) && (
+                              <div className="mt-2 p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200 dark:border-emerald-800 text-[11px] space-y-1">
+                                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                  <Video className="w-3.5 h-3.5 text-emerald-600" />
+                                  <span>Scheduled Zoom Verification</span>
+                                </div>
+                                {doc.zoomScheduledAt && (
+                                  <div className="text-slate-700 dark:text-slate-200">
+                                    Date &amp; Time:{' '}
+                                    <strong>
+                                      {new Date(doc.zoomScheduledAt).toLocaleString('en-GB', {
+                                        dateStyle: 'medium',
+                                        timeStyle: 'short',
+                                      })}
+                                    </strong>
+                                  </div>
+                                )}
+                                {doc.zoomLink && (
+                                  <a
+                                    href={doc.zoomLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                                  >
+                                    <span>Join Zoom Meeting</span>
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 flex-wrap">
                             {submittedSignedAttachments.map((att, idx) => (
@@ -2239,6 +2302,16 @@ export default function CandidatePortalPage() {
                                 </span>
                               </button>
                             ))}
+                            {doc.externalSignedStoragePath && (
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenSignedStorage(doc.externalSignedStoragePath)}
+                                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center gap-1"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                                <span>View External Signed PDF</span>
+                              </button>
+                            )}
                             {doc.receiptStoragePath && (
                               <button
                                 type="button"
@@ -3535,6 +3608,13 @@ export default function CandidatePortalPage() {
         accept="application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif,.pdf,.jpg,.jpeg,.png,.webp,.heic,.heif"
         className="hidden"
         onChange={handleSlotFileChange}
+      />
+
+      {/* Europass CV & Cover Letter Self-Service Application Modal */}
+      <CvApplicationModal
+        isOpen={isCvModalOpen}
+        onClose={() => setIsCvModalOpen(false)}
+        candidate={candidate}
       />
 
       {/* Signature Pad Modal */}

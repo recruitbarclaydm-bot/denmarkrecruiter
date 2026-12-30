@@ -3,7 +3,16 @@ declare module 'html2pdf.js' {
     margin?: number | number[];
     filename?: string;
     image?: { type?: string; quality?: number };
-    html2canvas?: { scale?: number; useCORS?: boolean; letterRendering?: boolean; logging?: boolean; backgroundColor?: string };
+    html2canvas?: {
+      scale?: number;
+      useCORS?: boolean;
+      allowTaint?: boolean;
+      letterRendering?: boolean;
+      logging?: boolean;
+      backgroundColor?: string;
+      scrollX?: number;
+      scrollY?: number;
+    };
     jsPDF?: { unit?: string; format?: string; orientation?: 'portrait' | 'landscape' | string };
     pagebreak?: { mode?: string[] | string };
   }

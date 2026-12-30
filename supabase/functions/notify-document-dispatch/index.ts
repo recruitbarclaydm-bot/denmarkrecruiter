@@ -79,7 +79,9 @@ Deno.serve(async (req: Request) => {
     const payload = await req.json();
     const rawEventType = String(payload?.eventType || payload?.type || "dispatched").trim().toLowerCase();
     const eventType =
-      rawEventType === "approved"
+      rawEventType === "final_approval_zoom"
+        ? "final_approval_zoom"
+        : rawEventType === "approved"
         ? "approved"
         : rawEventType === "signed_confirmation" || rawEventType === "signed"
         ? "signed_confirmation"
@@ -99,13 +101,18 @@ Deno.serve(async (req: Request) => {
       : [];
     let fileCount = Number(payload?.fileCount || 0);
 
-    let zoomDateTime = String(payload?.zoomDateTime || payload?.zoom_date_time || "").trim();
+    let zoomDateTime = String(
+      payload?.zoomScheduledAt || payload?.zoomDateTime || payload?.zoom_date_time || ""
+    ).trim();
     if (!zoomDateTime && (payload?.zoom_date || payload?.zoom_time)) {
       zoomDateTime = `${String(payload?.zoom_date || "").trim()} ${String(payload?.zoom_time || "").trim()}`.trim();
     }
+    const defaultFinalZoomLink = "https://us05web.zoom.us/j/85696753375?pwd=4ywXvcbbDakYem4etrX8Up9H5iKDxF.1";
+    const defaultZoomLinkEnv = Deno.env.get("DEFAULT_ZOOM_LINK")?.trim() || "";
+    const zoomTopic = String(payload?.zoomTopic || payload?.zoom_topic || "Denmark Seasonal Facial Verification").trim();
     let zoomMeetingId = String(payload?.zoomMeetingId || payload?.zoom_meeting_id || "").trim();
     let zoomPasscode = String(payload?.zoomPasscode || payload?.zoom_passcode || "").trim();
-    let zoomLink = String(payload?.zoomLink || payload?.zoom_link || "").trim();
+    let zoomLink = String(payload?.zoomLink || payload?.zoom_link || defaultZoomLinkEnv || "").trim();
 
     // If invoked via DB webhook on dossier_documents, extract workflow metadata from signature_data
     if (payload?.record?.signature_data) {
@@ -185,18 +192,46 @@ Deno.serve(async (req: Request) => {
       ? payload.signedFileNames.map((n: unknown) => String(n || "").trim()).filter(Boolean)
       : [];
     const safeZoomUrl = /^https?:\/\//i.test(zoomLink) ? zoomLink : "";
+    const finalZoomUrl = safeZoomUrl || defaultFinalZoomLink;
+    const finalZoomMeetingId = zoomMeetingId || "856 9675 3375";
+    const finalZoomPasscode = zoomPasscode || "Fu7mH9";
     const hasZoomSchedule = Boolean(zoomDateTime || zoomMeetingId || zoomPasscode || safeZoomUrl);
     const formattedZoomDateCet = zoomDateTime ? formatZoomScheduleCet(zoomDateTime) : "";
+    const zoomScheduledLabel = String(payload?.zoomScheduledLabel || formattedZoomDateCet || zoomDateTime).trim();
 
     const subject =
-      eventType === "approved"
+      eventType === "final_approval_zoom"
+        ? `Official Approval Confirmed — Denmark Seasonal Scheme 2027 & Zoom Session`
+        : eventType === "approved"
         ? `Document Verified & Approved — Next Step: Zoom Verification (${documentTitle})`
         : eventType === "signed_confirmation"
-        ? `Signed Copy Confirmation — ${documentTitle}`
+        ? `Signed Copy & €15 Receipt Confirmation — ${documentTitle}`
         : `New Document Ready to Sign in Your DMREC Portal: ${documentTitle}`;
 
     const textLines =
-      eventType === "approved"
+      eventType === "final_approval_zoom"
+        ? [
+            `Dear ${safeCandidateName},`,
+            "",
+            `CONGRATULATIONS — OFFICIAL APPROVAL CONFIRMED (DENMARK SEASONAL SCHEME 2027)`,
+            `Your signed onboarding documents (${documentTitle}) and €15 subscription/approval fee receipt have been verified and officially approved by the DMREC Coordinator Desk.`,
+            "",
+            "SCHEDULED ZOOM VERIFICATION SESSION (APPROX. 2–3 HOURS AFTER APPROVAL)",
+            ...(zoomScheduledLabel ? [`Scheduled Date & Time: ${zoomScheduledLabel}`] : []),
+            `Join Zoom Meeting: ${finalZoomUrl}`,
+            `Topic: ${zoomTopic}`,
+            `Meeting ID: ${finalZoomMeetingId}`,
+            `Passcode: ${finalZoomPasscode}`,
+            "",
+            `Candidate Portal: ${portalUrl}`,
+            "",
+            "Please keep your original passport, camera, and microphone ready 10 minutes before the scheduled start time.",
+            "",
+            "Best regards,",
+            senderName,
+            "Denmark Seasonal Recruitment Schemes",
+          ]
+        : eventType === "approved"
         ? [
             `Dear ${safeCandidateName},`,
             "",
@@ -278,11 +313,81 @@ Deno.serve(async (req: Request) => {
           ];
 
     const headerSubtitle =
-      eventType === "approved"
+      eventType === "final_approval_zoom"
+        ? "Official Approval &amp; Zoom Session Scheduled"
+        : eventType === "approved"
         ? "Document Verified &amp; Approved"
         : eventType === "signed_confirmation"
         ? "Signed Document Confirmation Copy"
         : "Document &amp; Action Request Ready";
+
+    const finalApprovalZoomBodyHtml = `
+              <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
+              <p style="margin:0 0 18px 0;">
+                Congratulations! Your signed dossier documents (<strong>${escapeHtml(documentTitle)}</strong>) and
+                <strong>&euro;15 subscription &amp; approval fee receipt</strong> have been verified and officially approved under the
+                <strong>Denmark Seasonal Scheme 2027</strong>.
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;margin-bottom:20px;">
+                <tr>
+                  <td style="padding:16px 18px;">
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#047857;margin-bottom:6px;">
+                      Official Approval Confirmation
+                    </div>
+                    <div style="font-size:15px;font-weight:700;color:#065f46;margin-bottom:4px;">
+                      Denmark Seasonal Scheme 2027 &mdash; Approved
+                    </div>
+                    <div style="font-size:13px;color:#047857;">
+                      Signed Europass CV, Cover Letter, Official Sponsorship Letter &amp; &euro;15 fee clearance recorded.
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;margin-bottom:22px;">
+                <tr>
+                  <td style="padding:18px;">
+                    <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#0f172a;margin-bottom:8px;">
+                      Scheduled Zoom Verification Session (Approx. 2&ndash;3 Hours After Approval)
+                    </div>
+                    ${
+                      zoomScheduledLabel
+                        ? `<div style="font-size:14px;color:#0f172a;margin-bottom:12px;"><strong>Scheduled Date &amp; Time:</strong> ${escapeHtml(zoomScheduledLabel)}</div>`
+                        : ""
+                    }
+                    <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 14px 0;">
+                      <tr>
+                        <td align="center" style="border-radius:8px;background-color:#0f172a;">
+                          <a href="${escapeHtml(finalZoomUrl)}" target="_blank" style="display:inline-block;padding:11px 20px;font-size:13px;font-weight:700;color:#ffffff;text-decoration:none;">
+                            Join Scheduled Zoom Meeting &rarr;
+                          </a>
+                        </td>
+                      </tr>
+                    </table>
+                    <div style="padding-top:12px;border-top:1px solid #e2e8f0;font-size:13px;color:#334155;line-height:1.65;">
+                      <div><strong>Topic:</strong> ${escapeHtml(zoomTopic)}</div>
+                      <div><strong>Meeting ID:</strong> <span style="font-family:monospace;">${escapeHtml(finalZoomMeetingId)}</span></div>
+                      <div><strong>Passcode:</strong> <span style="font-family:monospace;">${escapeHtml(finalZoomPasscode)}</span></div>
+                      <div style="margin-top:4px;word-break:break-all;"><strong>Join Link:</strong> <a href="${escapeHtml(finalZoomUrl)}" target="_blank" style="color:#0f172a;">${escapeHtml(finalZoomUrl)}</a></div>
+                    </div>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px 0;">
+                <tr>
+                  <td align="center" style="border-radius:8px;background-color:#10b981;">
+                    <a href="${portalUrl}" target="_blank" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:700;color:#0f172a;text-decoration:none;">
+                      Open DMREC Candidate Portal &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;font-size:13px;color:#64748b;">
+                Please keep your original passport ready and test your camera and microphone 10 minutes before the session starts.
+              </p>`;
 
     const approvedBodyHtml = `
               <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
@@ -535,7 +640,9 @@ Deno.serve(async (req: Request) => {
           <tr>
             <td style="padding:28px;font-size:14px;line-height:1.6;color:#334155;">
               ${
-                eventType === "approved"
+                eventType === "final_approval_zoom"
+                  ? finalApprovalZoomBodyHtml
+                  : eventType === "approved"
                   ? approvedBodyHtml
                   : eventType === "signed_confirmation"
                   ? signedConfirmationBodyHtml

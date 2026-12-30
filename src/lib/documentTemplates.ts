@@ -1,4 +1,4 @@
-import { CandidateRecord } from '@/types';
+﻿import { CandidateRecord, CvWorkExperienceEntry } from '@/types';
 
 export interface CandidateTemplateData {
   fullName: string;
@@ -18,6 +18,11 @@ export interface CandidateTemplateData {
   issueDate: string;
   intake: string;
   photoUrl?: string;
+  summary?: string;
+  workExperience?: CvWorkExperienceEntry[];
+  skillsList?: string[];
+  educationList?: string[];
+  languagesList?: string[];
 }
 
 const escapeHtml = (value: string): string =>
@@ -76,26 +81,39 @@ export const urlToDataUrl = async (url?: string): Promise<string | undefined> =>
   }
 };
 
+const splitDelimitedList = (raw?: string): string[] => {
+  if (!raw) return [];
+  return raw
+    .split(/[\n,;]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+};
+
 export const extractTemplateCandidateData = (candidate: CandidateRecord): CandidateTemplateData => {
-  const fullName = (candidate.name || 'Candidate Applicant').trim();
-  const rawSex = String(candidate.extendedKyc?.gender || 'Male').trim();
-  const jobAppliedFor = (candidate.jobTitle || 'Seasonal Agriculture Worker').trim();
+  const cvApp = candidate.processMeta?.cvApplicationData;
+  const fullName = (cvApp?.fullName || candidate.name || 'Candidate Applicant').trim();
+  const rawSex = String(cvApp?.gender || candidate.extendedKyc?.gender || 'Male').trim();
+  const jobAppliedFor = (cvApp?.targetJobRole || candidate.jobTitle || 'Seasonal Agriculture Worker').trim();
   const cleanCodeSuffix = (candidate.siriCaseOrder?.caseOrderId || candidate.id.slice(0, 6))
     .replace(/[^A-Za-z0-9]/g, '')
     .slice(-4)
     .toUpperCase();
 
+  const parsedSkills = splitDelimitedList(cvApp?.skills || candidate.extendedKyc?.work_skills_summary);
+  const parsedEducation = splitDelimitedList(cvApp?.education || candidate.extendedKyc?.education_level);
+  const parsedLanguages = splitDelimitedList(cvApp?.languages);
+
   return {
     fullName,
     fullNameUpper: fullName.toUpperCase(),
-    phone: (candidate.phone || 'Not Provided').trim(),
-    address: (candidate.permanentAddress || 'Not Provided').trim(),
-    email: (candidate.email || 'Not Provided').trim(),
-    passportNumber: (candidate.passportNumber || 'Not Provided').trim().toUpperCase(),
+    phone: (cvApp?.phone || candidate.phone || 'Not Provided').trim(),
+    address: (cvApp?.address || candidate.permanentAddress || 'Not Provided').trim(),
+    email: (cvApp?.email || candidate.email || 'Not Provided').trim(),
+    passportNumber: (cvApp?.passportNumber || candidate.passportNumber || 'Not Provided').trim().toUpperCase(),
     sex: rawSex.toUpperCase(),
     sexTitle: toTitleCase(rawSex),
-    dob: formatReadableDate(candidate.dob),
-    nationality: (candidate.nationality || 'International').trim(),
+    dob: formatReadableDate(cvApp?.dob || candidate.dob),
+    nationality: (cvApp?.nationality || candidate.nationality || 'International').trim(),
     jobAppliedFor,
     jobAppliedForUpper: jobAppliedFor.toUpperCase(),
     jobAppliedForBody: jobAppliedFor.toLowerCase(),
@@ -106,7 +124,12 @@ export const extractTemplateCandidateData = (candidate: CandidateRecord): Candid
       year: 'numeric',
     }),
     intake: 'Spring / Summer 2027',
-    photoUrl: candidate.avatarUrl,
+    photoUrl: candidate.cvPhotoUrl || candidate.avatarUrl,
+    summary: cvApp?.summary?.trim() || candidate.workExperienceSummary?.trim() || undefined,
+    workExperience: cvApp?.workExperience && cvApp.workExperience.length > 0 ? cvApp.workExperience : undefined,
+    skillsList: parsedSkills.length > 0 ? parsedSkills : undefined,
+    educationList: parsedEducation.length > 0 ? parsedEducation : undefined,
+    languagesList: parsedLanguages.length > 0 ? parsedLanguages : undefined,
   };
 };
 
@@ -117,25 +140,7 @@ export interface TemplateSignatureOptions {
   signedDate?: string;
 }
 
-export const buildEuropassCvCoverLetterHtml = (
-  data: CandidateTemplateData,
-  opts: TemplateSignatureOptions = {}
-): string => {
-  const photoSrc = opts.photoDataUrl || buildMonogramSvgDataUrl(data.fullName);
-  const europassSrc = opts.europassLogoDataUrl || '/template/europass-logo.png';
-  const hasSig = Boolean(opts.signatureDataUrl);
-  const signedDateLabel = escapeHtml(opts.signedDate || (hasSig ? formatReadableDate(new Date().toISOString()) : 'Pending'));
-
-  const sigSlotHtml = hasSig && opts.signatureDataUrl
-    ? `<img src="${opts.signatureDataUrl}" alt="Applicant Signature" />`
-    : `<span class="sig-placeholder-text">Applicant Signature<br/>Pending</span>`;
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <title>${escapeHtml(data.fullName)} - CV &amp; Cover Letter</title>
-  <style>
+const CV_SHARED_STYLES = `
     @page { size: A4 portrait; margin: 0; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     :root {
@@ -148,7 +153,7 @@ export const buildEuropassCvCoverLetterHtml = (
       --text-muted: #334155;
     }
     html, body {
-      width: 210mm;
+      width: 794px;
       background: #ffffff;
       color: var(--text-main);
       font-family: 'Plus Jakarta Sans', 'Inter', Arial, sans-serif;
@@ -157,8 +162,8 @@ export const buildEuropassCvCoverLetterHtml = (
     }
     .page {
       position: relative;
-      width: 210mm;
-      height: 296mm;
+      width: 794px;
+      min-height: 1120px;
       background: #ffffff;
       overflow: hidden;
       display: flex;
@@ -242,30 +247,29 @@ export const buildEuropassCvCoverLetterHtml = (
     .cl-sig-frame { width: 100%; height: 44pt; border: 1.2pt dashed #94A3B8; border-radius: 6pt; background: #F8FAFC; display: flex; align-items: center; justify-content: center; padding: 4pt 8pt; overflow: hidden; }
     .cl-sig-frame img { max-height: 36pt; max-width: 100%; object-fit: contain; display: block; }
     .cl-sig-date { font-size: 8.6pt; font-weight: 600; color: var(--text-muted); }
-  </style>
-</head>
-<body>
-  <svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
-    <symbol id="icon-phone" viewBox="0 0 425.2 425.2">
-      <path fill="#D99B26" fill-rule="evenodd" d="M278.87 321.28 C272.09 324.13 257.46 326.35 241.17 322.04 C241.17 322.04 223.30 317.03 218.42 313.89 C201.91 302.17 200.20 306.48 173.79 262.11 C127.66 184.63 128.64 165.24 131.21 142.08 C131.34 138.56 131.84 135.20 132.69 132.03 C132.82 131.49 132.97 130.95 133.13 130.41 C133.16 130.32 133.19 130.23 133.23 130.10 C133.46 129.37 133.68 128.67 133.97 127.94 C134.03 127.72 134.12 127.50 134.20 127.28 C134.32 126.99 134.44 126.71 134.57 126.39 C140.45 111.72 152.51 102.02 158.94 98.69 C170.10 92.92 192.25 121.03 197.92 135.36 C199.47 139.29 199.85 142.14 199.35 144.32 C199.36 144.39 199.37 144.45 199.37 144.52 C199.37 144.52 199.35 144.52 199.31 144.48 C198.18 148.95 193.29 150.57 187.11 153.04 C178.88 156.24 170.38 163.81 168.89 166.47 L231.64 267.44 C234.64 267.98 247.38 269.18 255.12 264.90 C263.86 260.09 269.34 256.41 275.62 267.88 C278.46 273.05 281.26 281.39 283.04 289.97 C283.65 294.79 284.81 304.29 284.73 307.34 L284.81 307.27 C284.61 314.15 282.91 319.57 278.87 321.28 Z M212.60 46.86 C121.06 46.86 46.86 121.06 46.86 212.60 C46.86 304.14 121.06 378.34 212.60 378.34 C304.14 378.34 378.34 304.14 378.34 212.60 C378.34 121.06 304.14 46.86 212.60 46.86 Z" />
-    </symbol>
-    <symbol id="icon-mail" viewBox="0 0 425.2 425.2">
-      <path fill="#D99B26" d="M383.98 212.62 C383.98 307.27 307.25 383.97 212.59 383.97 C117.95 383.97 41.22 307.27 41.22 212.62 C41.22 117.96 117.95 41.23 212.59 41.23 C307.25 41.23 383.98 117.96 383.98 212.62 Z" />
-      <path fill="#ffffff" d="M304.30 147.64 L120.90 147.64 C128.25 152.63 211.00 206.96 212.59 207.82 C214.20 206.96 296.95 152.63 304.30 147.64 Z" />
-      <path fill="#ffffff" d="M212.59 215.74 C210.30 214.33 124.95 157.92 119.85 154.86 L119.85 277.55 L305.36 277.55 L305.36 154.86 C300.27 157.92 214.91 214.33 212.59 215.74 Z" />
-    </symbol>
-    <symbol id="icon-pin" viewBox="0 0 453.26 453.26">
-      <path fill="#D99B26" d="M226.64 99.71 C196.59 99.71 172.23 124.07 172.23 154.12 C172.23 184.17 196.59 208.54 226.64 208.54 C256.69 208.54 281.05 184.17 281.05 154.12 C281.05 124.07 256.69 99.71 226.64 99.71 Z" />
-      <path fill="#D99B26" fill-rule="evenodd" d="M226.64 365.41 C226.64 365.41 124.52 226.45 124.52 170.05 C124.52 113.66 170.24 67.94 226.64 67.94 C283.04 67.94 328.76 113.66 328.76 170.05 C328.76 226.45 226.64 365.41 226.64 365.41 Z M226.64 0.02 C101.48 0.02 0.02 101.48 0.02 226.64 C0.02 351.80 101.48 453.26 226.64 453.26 C351.80 453.26 453.26 351.80 453.26 226.64 C453.26 101.48 351.80 0.02 226.64 0.02 Z" />
-    </symbol>
-    <symbol id="icon-passport" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="11" fill="#D99B26" />
-      <rect x="7" y="6.2" width="10" height="11.6" rx="1.2" fill="#ffffff" />
-      <circle cx="12" cy="10.8" r="2.1" fill="#D99B26" />
-      <rect x="8.8" y="14.2" width="6.4" height="1.3" rx="0.6" fill="#D99B26" />
-    </symbol>
-  </svg>
+`;
 
+const INLINE_ICONS = {
+  phone: `<svg class="cv-icon" viewBox="0 0 425.2 425.2" xmlns="http://www.w3.org/2000/svg"><path fill="#D99B26" fill-rule="evenodd" d="M278.87 321.28 C272.09 324.13 257.46 326.35 241.17 322.04 C241.17 322.04 223.30 317.03 218.42 313.89 C201.91 302.17 200.20 306.48 173.79 262.11 C127.66 184.63 128.64 165.24 131.21 142.08 C131.34 138.56 131.84 135.20 132.69 132.03 C132.82 131.49 132.97 130.95 133.13 130.41 C133.16 130.32 133.19 130.23 133.23 130.10 C133.46 129.37 133.68 128.67 133.97 127.94 C134.03 127.72 134.12 127.50 134.20 127.28 C134.32 126.99 134.44 126.71 134.57 126.39 C140.45 111.72 152.51 102.02 158.94 98.69 C170.10 92.92 192.25 121.03 197.92 135.36 C199.47 139.29 199.85 142.14 199.35 144.32 C199.36 144.39 199.37 144.45 199.37 144.52 C199.37 144.52 199.35 144.52 199.31 144.48 C198.18 148.95 193.29 150.57 187.11 153.04 C178.88 156.24 170.38 163.81 168.89 166.47 L231.64 267.44 C234.64 267.98 247.38 269.18 255.12 264.90 C263.86 260.09 269.34 256.41 275.62 267.88 C278.46 273.05 281.26 281.39 283.04 289.97 C283.65 294.79 284.81 304.29 284.73 307.34 L284.81 307.27 C284.61 314.15 282.91 319.57 278.87 321.28 Z M212.60 46.86 C121.06 46.86 46.86 121.06 46.86 212.60 C46.86 304.14 121.06 378.34 212.60 378.34 C304.14 378.34 378.34 304.14 378.34 212.60 C378.34 121.06 304.14 46.86 212.60 46.86 Z" /></svg>`,
+  mail: `<svg class="cv-icon" viewBox="0 0 425.2 425.2" xmlns="http://www.w3.org/2000/svg"><path fill="#D99B26" d="M383.98 212.62 C383.98 307.27 307.25 383.97 212.59 383.97 C117.95 383.97 41.22 307.27 41.22 212.62 C41.22 117.96 117.95 41.23 212.59 41.23 C307.25 41.23 383.98 117.96 383.98 212.62 Z" /><path fill="#ffffff" d="M304.30 147.64 L120.90 147.64 C128.25 152.63 211.00 206.96 212.59 207.82 C214.20 206.96 296.95 152.63 304.30 147.64 Z" /><path fill="#ffffff" d="M212.59 215.74 C210.30 214.33 124.95 157.92 119.85 154.86 L119.85 277.55 L305.36 277.55 L305.36 154.86 C300.27 157.92 214.91 214.33 212.59 215.74 Z" /></svg>`,
+  pin: `<svg class="cv-icon" viewBox="0 0 453.26 453.26" xmlns="http://www.w3.org/2000/svg"><path fill="#D99B26" d="M226.64 99.71 C196.59 99.71 172.23 124.07 172.23 154.12 C172.23 184.17 196.59 208.54 226.64 208.54 C256.69 208.54 281.05 184.17 281.05 154.12 C281.05 124.07 256.69 99.71 226.64 99.71 Z" /><path fill="#D99B26" fill-rule="evenodd" d="M226.64 365.41 C226.64 365.41 124.52 226.45 124.52 170.05 C124.52 113.66 170.24 67.94 226.64 67.94 C283.04 67.94 328.76 113.66 328.76 170.05 C328.76 226.45 226.64 365.41 226.64 365.41 Z M226.64 0.02 C101.48 0.02 0.02 101.48 0.02 226.64 C0.02 351.80 101.48 453.26 226.64 453.26 C351.80 453.26 453.26 351.80 453.26 226.64 C453.26 101.48 351.80 0.02 226.64 0.02 Z" /></svg>`,
+  passport: `<svg class="cv-icon" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="11" fill="#D99B26" /><rect x="7" y="6.2" width="10" height="11.6" rx="1.2" fill="#ffffff" /><circle cx="12" cy="10.8" r="2.1" fill="#D99B26" /><rect x="8.8" y="14.2" width="6.4" height="1.3" rx="0.6" fill="#D99B26" /></svg>`,
+};
+
+const renderCvPageSection = (
+  data: CandidateTemplateData,
+  opts: TemplateSignatureOptions
+): string => {
+  const photoSrc = opts.photoDataUrl || buildMonogramSvgDataUrl(data.fullName);
+  const europassSrc = opts.europassLogoDataUrl || '/template/europass-logo.png';
+  const hasSig = Boolean(opts.signatureDataUrl);
+  const signedDateLabel = escapeHtml(opts.signedDate || (hasSig ? formatReadableDate(new Date().toISOString()) : 'Pending'));
+
+  const sigSlotHtml = hasSig && opts.signatureDataUrl
+    ? `<img src="${opts.signatureDataUrl}" alt="Applicant Signature" />`
+    : `<span class="sig-placeholder-text">Applicant Signature<br/>Pending</span>`;
+
+  return `
   <section class="page page-cv">
     <div class="accent-bar-top">
       <div class="accent-navy"></div>
@@ -279,10 +283,10 @@ export const buildEuropassCvCoverLetterHtml = (
         <div class="cv-header-info">
           <div class="cv-name">${escapeHtml(data.fullName)}</div>
           <div class="cv-contact-grid">
-            <div class="cv-contact-item"><svg class="cv-icon"><use href="#icon-phone" /></svg><span>${escapeHtml(data.phone)}</span></div>
-            <div class="cv-contact-item"><svg class="cv-icon"><use href="#icon-mail" /></svg><span>${escapeHtml(data.email)}</span></div>
-            <div class="cv-contact-item full-span"><svg class="cv-icon"><use href="#icon-pin" /></svg><span>${escapeHtml(data.address)}</span></div>
-            <div class="cv-contact-item full-span"><svg class="cv-icon"><use href="#icon-passport" /></svg><span>Passport Number: ${escapeHtml(data.passportNumber)}</span></div>
+            <div class="cv-contact-item">${INLINE_ICONS.phone}<span>${escapeHtml(data.phone)}</span></div>
+            <div class="cv-contact-item">${INLINE_ICONS.mail}<span>${escapeHtml(data.email)}</span></div>
+            <div class="cv-contact-item full-span">${INLINE_ICONS.pin}<span>${escapeHtml(data.address)}</span></div>
+            <div class="cv-contact-item full-span">${INLINE_ICONS.passport}<span>Passport Number: ${escapeHtml(data.passportNumber)}</span></div>
           </div>
         </div>
         <div class="cv-europass-wrap">
@@ -310,27 +314,47 @@ export const buildEuropassCvCoverLetterHtml = (
           <div>
             <h2 class="cv-section-title">Skills</h2>
             <ul class="cv-sidebar-list">
-              <li>Extensive plant nursery care experience</li>
-              <li>Excellent proficiency in a variety of nursery plant types</li>
-              <li>Strong grasp of sales and inventory computer data systems</li>
-              <li>Superior plant identification abilities</li>
-              <li>Great verbal and written communication skills</li>
+              ${(data.skillsList && data.skillsList.length > 0
+                ? data.skillsList
+                : [
+                    'Extensive plant nursery care experience',
+                    'Excellent proficiency in a variety of nursery plant types',
+                    'Strong grasp of sales and inventory computer data systems',
+                    'Superior plant identification abilities',
+                    'Great verbal and written communication skills',
+                  ]
+              )
+                .slice(0, 7)
+                .map((skill) => `<li>${escapeHtml(skill)}</li>`)
+                .join('')}
             </ul>
           </div>
           <div>
             <h2 class="cv-section-title">Education</h2>
             <ul class="cv-sidebar-list">
-              <li>Diploma in Agriculture (Animal Science)</li>
-              <li>Higher School Passed</li>
-              <li>Vocational Training on Agricultural Professional Development Training</li>
+              ${(data.educationList && data.educationList.length > 0
+                ? data.educationList
+                : [
+                    'Diploma in Agriculture (Animal Science)',
+                    'Higher School Passed',
+                    'Vocational Training on Agricultural Professional Development Training',
+                  ]
+              )
+                .slice(0, 5)
+                .map((edu) => `<li>${escapeHtml(edu)}</li>`)
+                .join('')}
             </ul>
           </div>
           <div>
             <h2 class="cv-section-title">Languages</h2>
             <ul class="cv-sidebar-list cv-lang-list">
-              <li>Nepali</li>
-              <li>English</li>
-              <li>Hindi</li>
+              ${(data.languagesList && data.languagesList.length > 0
+                ? data.languagesList
+                : ['English', 'Nepali', 'Hindi']
+              )
+                .slice(0, 6)
+                .map((lang) => `<li>${escapeHtml(lang)}</li>`)
+                .join('')}
             </ul>
           </div>
         </aside>
@@ -339,24 +363,49 @@ export const buildEuropassCvCoverLetterHtml = (
           <section>
             <h2 class="cv-main-heading">Summary</h2>
             <p class="cv-summary-text">
-              Experienced agricultural professional with expertise in tasks such as crop management and fertilization,
-              farm equipment maintenance and repair, and field cultivation. Excellent ability to apply agricultural skills
-              to practice and yield excellent results from work. Prior experience farming in various capacities, including
-              dairy farms, vegetable farms, and orchard settings. Took on managerial roles in prior positions and
-              supervised progress in agricultural tasks completed by other workers.
+              ${escapeHtml(
+                data.summary ||
+                  'Experienced agricultural professional with expertise in crop management and fertilization, farm equipment maintenance and repair, and field cultivation. Excellent ability to apply agricultural skills to practice and yield strong results across dairy farms, vegetable farms, and nursery settings.'
+              )}
             </p>
           </section>
           <section>
             <h2 class="cv-main-heading">Experience</h2>
-            <div class="cv-exp-company">Work at Shree Ganesh Agro Farm Nepal PVT. LTD</div>
-            <ul class="cv-bullet-list">
-              <li>Planting, watering, and maintaining flowers, shrubs, vegetables, and nursery plants</li>
-              <li>Preparing soil, mixing fertilizers, and assisting with seed germination</li>
-              <li>Operating and maintaining basic farming and gardening equipment</li>
-              <li>Loading, unloading, and arranging plants, pots, and gardening materials</li>
-              <li>Monitoring plant health and reporting pests or diseases to supervisors</li>
-              <li>Trimming, pruning, and weeding nursery and garden areas</li>
-            </ul>
+            ${
+              data.workExperience && data.workExperience.length > 0
+                ? data.workExperience
+                    .slice(0, 3)
+                    .map((exp) => {
+                      const duties = exp.duties
+                        .split(/\n+/)
+                        .map((d) => d.trim().replace(/^[-*•]\s*/, ''))
+                        .filter(Boolean);
+                      const headingParts = [exp.role, exp.employer, exp.dates].filter(Boolean).join(' — ');
+                      return `
+                        <div style="margin-bottom: 6pt;">
+                          <div class="cv-exp-company">${escapeHtml(headingParts || 'Work Experience')}</div>
+                          ${
+                            duties.length > 0
+                              ? `<ul class="cv-bullet-list">${duties
+                                  .slice(0, 6)
+                                  .map((duty) => `<li>${escapeHtml(duty)}</li>`)
+                                  .join('')}</ul>`
+                              : ''
+                          }
+                        </div>
+                      `;
+                    })
+                    .join('')
+                : `<div class="cv-exp-company">Agricultural &amp; Seasonal Operations</div>
+                   <ul class="cv-bullet-list">
+                     <li>Planting, watering, and maintaining flowers, shrubs, vegetables, and nursery plants</li>
+                     <li>Preparing soil, mixing fertilizers, and assisting with seed germination</li>
+                     <li>Operating and maintaining basic farming and gardening equipment</li>
+                     <li>Loading, unloading, and arranging plants, pots, and gardening materials</li>
+                     <li>Monitoring plant health and reporting pests or diseases to supervisors</li>
+                     <li>Trimming, pruning, and weeding nursery and garden areas</li>
+                   </ul>`
+            }
           </section>
           <section>
             <h2 class="cv-main-heading">Communication Skills</h2>
@@ -388,8 +437,22 @@ export const buildEuropassCvCoverLetterHtml = (
       <div class="accent-gold"></div>
       <div class="accent-navy"></div>
     </div>
-  </section>
+  </section>`;
+};
 
+const renderCoverLetterPageSection = (
+  data: CandidateTemplateData,
+  opts: TemplateSignatureOptions
+): string => {
+  const photoSrc = opts.photoDataUrl || buildMonogramSvgDataUrl(data.fullName);
+  const hasSig = Boolean(opts.signatureDataUrl);
+  const signedDateLabel = escapeHtml(opts.signedDate || (hasSig ? formatReadableDate(new Date().toISOString()) : 'Pending'));
+
+  const sigSlotHtml = hasSig && opts.signatureDataUrl
+    ? `<img src="${opts.signatureDataUrl}" alt="Applicant Signature" />`
+    : `<span class="sig-placeholder-text">Applicant Signature<br/>Pending</span>`;
+
+  return `
   <section class="page page-cl">
     <div class="accent-bar-top">
       <div class="accent-navy"></div>
@@ -403,10 +466,10 @@ export const buildEuropassCvCoverLetterHtml = (
         <div class="cl-header-details">
           <div class="cl-name">${escapeHtml(data.fullNameUpper)}</div>
           <div class="cl-contact-list">
-            <div class="cl-contact-line"><svg class="cv-icon"><use href="#icon-phone" /></svg><span><span class="cl-contact-label">Phone:</span> ${escapeHtml(data.phone)}</span></div>
-            <div class="cl-contact-line"><svg class="cv-icon"><use href="#icon-mail" /></svg><span><span class="cl-contact-label">Email:</span> ${escapeHtml(data.email)}</span></div>
-            <div class="cl-contact-line"><svg class="cv-icon"><use href="#icon-pin" /></svg><span><span class="cl-contact-label">Address:</span> ${escapeHtml(data.address)}</span></div>
-            <div class="cl-contact-line"><svg class="cv-icon"><use href="#icon-passport" /></svg><span><span class="cl-contact-label">Passport Number:</span> ${escapeHtml(data.passportNumber)}</span></div>
+            <div class="cl-contact-line">${INLINE_ICONS.phone}<span><span class="cl-contact-label">Phone:</span> ${escapeHtml(data.phone)}</span></div>
+            <div class="cl-contact-line">${INLINE_ICONS.mail}<span><span class="cl-contact-label">Email:</span> ${escapeHtml(data.email)}</span></div>
+            <div class="cl-contact-line">${INLINE_ICONS.pin}<span><span class="cl-contact-label">Address:</span> ${escapeHtml(data.address)}</span></div>
+            <div class="cl-contact-line">${INLINE_ICONS.passport}<span><span class="cl-contact-label">Passport Number:</span> ${escapeHtml(data.passportNumber)}</span></div>
           </div>
         </div>
       </header>
@@ -442,10 +505,47 @@ export const buildEuropassCvCoverLetterHtml = (
       <div class="accent-gold"></div>
       <div class="accent-navy"></div>
     </div>
-  </section>
-</body>
-</html>`;
+  </section>`;
 };
+
+export const buildEuropassCvHtml = (
+  data: CandidateTemplateData,
+  opts: TemplateSignatureOptions = {}
+): string => `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(data.fullName)} - Europass CV</title>
+  <style>${CV_SHARED_STYLES}</style>
+</head>
+<body>${renderCvPageSection(data, opts)}</body>
+</html>`;
+
+export const buildCoverLetterHtml = (
+  data: CandidateTemplateData,
+  opts: TemplateSignatureOptions = {}
+): string => `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(data.fullName)} - Cover Letter</title>
+  <style>${CV_SHARED_STYLES}</style>
+</head>
+<body>${renderCoverLetterPageSection(data, opts)}</body>
+</html>`;
+
+export const buildEuropassCvCoverLetterHtml = (
+  data: CandidateTemplateData,
+  opts: TemplateSignatureOptions = {}
+): string => `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(data.fullName)} - CV &amp; Cover Letter</title>
+  <style>${CV_SHARED_STYLES}</style>
+</head>
+<body>${renderCvPageSection(data, opts)}${renderCoverLetterPageSection(data, opts)}</body>
+</html>`;
 
 export const buildSponsorshipLetterHtml = (
   data: CandidateTemplateData,
@@ -480,7 +580,7 @@ export const buildSponsorshipLetterHtml = (
       --text-muted: #475569;
     }
     html, body {
-      width: 210mm;
+      width: 794px;
       background: #ffffff;
       color: var(--text-main);
       font-family: 'Plus Jakarta Sans', 'Inter', Arial, sans-serif;
@@ -489,8 +589,8 @@ export const buildSponsorshipLetterHtml = (
     }
     .page {
       position: relative;
-      width: 210mm;
-      height: 296mm;
+      width: 794px;
+      min-height: 1120px;
       background: #ffffff;
       padding: 13mm 15mm 9mm 15mm;
       display: flex;
@@ -542,7 +642,7 @@ export const buildSponsorshipLetterHtml = (
     .sp-scope-intro { font-size: 9.2pt; line-height: 1.52; color: var(--text-main); margin-bottom: 10pt; }
     .sp-undertakings { list-style: none; display: flex; flex-direction: column; gap: 9pt; margin-bottom: 18pt; padding-left: 10pt; }
     .sp-undertakings li { position: relative; padding-left: 18pt; font-size: 9pt; line-height: 1.5; color: var(--text-main); }
-    .sp-undertakings li::before { content: "• ✓"; position: absolute; left: 0; top: 0; color: var(--gold); font-weight: 800; font-size: 9pt; }
+    .sp-undertakings li::before { content: "â€¢ âœ“"; position: absolute; left: 0; top: 0; color: var(--gold); font-weight: 800; font-size: 9pt; }
     .sp-undertakings strong { color: var(--navy); font-weight: 800; }
     .sp-declaration-body { font-size: 9.2pt; line-height: 1.55; color: var(--text-main); text-align: justify; margin-bottom: 14pt; }
     .sp-yours { font-size: 9.2pt; color: var(--text-main); margin-bottom: 16pt; }
@@ -780,15 +880,29 @@ export const buildSponsorshipLetterHtml = (
 
 const extractRenderableDom = (fullHtml: string): HTMLDivElement => {
   const host = document.createElement('div');
-  host.style.cssText = 'position:fixed;left:-9999px;top:0;width:210mm;background:#ffffff;z-index:-1;';
+  host.id = `dmrec-pdf-render-host-${Date.now()}`;
+  host.style.cssText =
+    'position: fixed; top: 0; left: 0; width: 794px; background: #ffffff; opacity: 1; z-index: 99999; pointer-events: none;';
+
   const parser = new DOMParser();
   const parsed = parser.parseFromString(fullHtml, 'text/html');
-  parsed.head.querySelectorAll('style').forEach((styleNode) => {
-    host.appendChild(styleNode.cloneNode(true));
-  });
-  Array.from(parsed.body.children).forEach((child) => {
-    host.appendChild(child.cloneNode(true));
-  });
+
+  const combinedStyles = Array.from(parsed.querySelectorAll('style'))
+    .map((styleEl) => styleEl.textContent || '')
+    .join('\n')
+    .replace(/\bhtml\s*,\s*body\b/gi, `#${host.id}`)
+    .replace(/\bbody\b/gi, `#${host.id}`);
+
+  if (combinedStyles.trim()) {
+    const styleEl = document.createElement('style');
+    styleEl.textContent = combinedStyles;
+    host.appendChild(styleEl);
+  }
+
+  const contentWrapper = document.createElement('div');
+  contentWrapper.innerHTML = parsed.body.innerHTML;
+  host.appendChild(contentWrapper);
+
   return host;
 };
 
@@ -798,17 +912,29 @@ const waitForImages = async (root: HTMLElement): Promise<void> => {
     imgs.map(
       (img) =>
         new Promise<void>((resolve) => {
-          if (img.complete) {
+          if (img.complete && img.naturalWidth > 0) {
+            resolve();
+            return;
+          }
+          if (img.complete && img.src.startsWith('data:')) {
             resolve();
             return;
           }
           const done = () => resolve();
           img.addEventListener('load', done, { once: true });
           img.addEventListener('error', done, { once: true });
-          setTimeout(done, 4000);
+          setTimeout(done, 5000);
         })
     )
   );
+};
+
+const waitForAnimationFrames = async (): Promise<void> => {
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve());
+    });
+  });
 };
 
 export const renderHtmlToPdfFile = async (html: string, filename: string): Promise<File> => {
@@ -823,16 +949,30 @@ export const renderHtmlToPdfFile = async (html: string, filename: string): Promi
 
   try {
     await waitForImages(host);
+    if ('fonts' in document && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+    await waitForAnimationFrames();
+
+    const targetEl = (host.querySelector('div') as HTMLElement | null) || host;
+
     const pdfBlob: Blob = await html2pdf()
       .set({
         margin: [0, 0, 0, 0],
         filename,
         image: { type: 'jpeg', quality: 0.96 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true, logging: false },
+        html2canvas: {
+          scale: 2,
+          useCORS: true,
+          allowTaint: true,
+          logging: false,
+          scrollX: 0,
+          scrollY: 0,
+        },
         jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
         pagebreak: { mode: ['css', 'legacy'] },
       })
-      .from(host)
+      .from(targetEl)
       .outputPdf('blob');
 
     return new File([pdfBlob], filename, { type: 'application/pdf' });
@@ -876,15 +1016,113 @@ export const generateOnboardingDocumentPack = async (
     .replace(/^_+|_+$/g, '');
   const suffix = signatureOpts?.signatureDataUrl ? '_SIGNED' : '';
 
-  const [cvFile, sponsorshipFile] = await Promise.all([
-    renderHtmlToPdfFile(cvHtml, `Europass_CV_Cover_Letter_${safeSlug}${suffix}.pdf`),
-    renderHtmlToPdfFile(sponsorshipHtml, `Official_Sponsorship_Letter_${safeSlug}${suffix}.pdf`),
-  ]);
+  const cvFile = await renderHtmlToPdfFile(cvHtml, `Europass_CV_Cover_Letter_${safeSlug}${suffix}.pdf`);
+  const sponsorshipFile = await renderHtmlToPdfFile(
+    sponsorshipHtml,
+    `Official_Sponsorship_Letter_${safeSlug}${suffix}.pdf`
+  );
 
   return {
     cvFile,
     sponsorshipFile,
     cvHtml,
     sponsorshipHtml,
+  };
+};
+
+export const generateSeparateOnboardingPdfPack = async (
+  candidate: CandidateRecord,
+  signatureOpts?: { signatureDataUrl?: string; signedDate?: string }
+): Promise<{
+  cvFile: File;
+  coverLetterFile: File;
+  sponsorshipFile: File;
+  cvHtml: string;
+  coverLetterHtml: string;
+  sponsorshipHtml: string;
+}> => {
+  const data = extractTemplateCandidateData(candidate);
+  const [photoDataUrl, europassLogoDataUrl] = await Promise.all([
+    urlToDataUrl(data.photoUrl),
+    urlToDataUrl('/template/europass-logo.png'),
+  ]);
+
+  const templateOpts: TemplateSignatureOptions = {
+    photoDataUrl,
+    europassLogoDataUrl,
+    signatureDataUrl: signatureOpts?.signatureDataUrl,
+    signedDate: signatureOpts?.signedDate,
+  };
+
+  const cvHtml = buildEuropassCvHtml(data, templateOpts);
+  const coverLetterHtml = buildCoverLetterHtml(data, templateOpts);
+  const sponsorshipHtml = buildSponsorshipLetterHtml(data, templateOpts);
+
+  const safeSlug = (data.passportNumber && data.passportNumber !== 'NOT PROVIDED'
+    ? data.passportNumber
+    : data.fullName
+  )
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const suffix = signatureOpts?.signatureDataUrl ? '_SIGNED' : '';
+
+  const cvFile = await renderHtmlToPdfFile(cvHtml, `Europass_CV_${safeSlug}${suffix}.pdf`);
+  const coverLetterFile = await renderHtmlToPdfFile(coverLetterHtml, `Cover_Letter_${safeSlug}${suffix}.pdf`);
+  const sponsorshipFile = await renderHtmlToPdfFile(
+    sponsorshipHtml,
+    `Official_Sponsorship_Letter_${safeSlug}${suffix}.pdf`
+  );
+
+  return {
+    cvFile,
+    coverLetterFile,
+    sponsorshipFile,
+    cvHtml,
+    coverLetterHtml,
+    sponsorshipHtml,
+  };
+};
+
+export const generateCvAndCoverLetterPack = async (
+  candidate: CandidateRecord,
+  signatureOpts?: { signatureDataUrl?: string; signedDate?: string }
+): Promise<{
+  cvFile: File;
+  coverLetterFile: File;
+  cvHtml: string;
+  coverLetterHtml: string;
+}> => {
+  const data = extractTemplateCandidateData(candidate);
+  const [photoDataUrl, europassLogoDataUrl] = await Promise.all([
+    urlToDataUrl(data.photoUrl),
+    urlToDataUrl('/template/europass-logo.png'),
+  ]);
+
+  const templateOpts: TemplateSignatureOptions = {
+    photoDataUrl,
+    europassLogoDataUrl,
+    signatureDataUrl: signatureOpts?.signatureDataUrl,
+    signedDate: signatureOpts?.signedDate,
+  };
+
+  const cvHtml = buildEuropassCvHtml(data, templateOpts);
+  const coverLetterHtml = buildCoverLetterHtml(data, templateOpts);
+
+  const safeSlug = (data.passportNumber && data.passportNumber !== 'NOT PROVIDED'
+    ? data.passportNumber
+    : data.fullName
+  )
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const suffix = signatureOpts?.signatureDataUrl ? '_SIGNED' : '';
+
+  const cvFile = await renderHtmlToPdfFile(cvHtml, `Europass_CV_${safeSlug}${suffix}.pdf`);
+  const coverLetterFile = await renderHtmlToPdfFile(coverLetterHtml, `Cover_Letter_${safeSlug}${suffix}.pdf`);
+
+  return {
+    cvFile,
+    coverLetterFile,
+    cvHtml,
+    coverLetterHtml,
   };
 };

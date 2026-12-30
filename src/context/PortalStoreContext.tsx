@@ -26,9 +26,10 @@ import {
   DispatchedWorkflowStatus,
   StoredFileAttachment,
   SchemeType,
+  CandidateCvApplicationData,
 } from '@/types';
 import { prepareUploadFile } from '@/utils/imageCompression';
-import { generateOnboardingDocumentPack } from '@/lib/documentTemplates';
+import { generateSeparateOnboardingPdfPack, generateCvAndCoverLetterPack } from '@/lib/documentTemplates';
 import { useToast } from '@/context/ToastContext';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import {
@@ -72,6 +73,15 @@ interface PortalStoreContextType {
     candidateId: string,
     actor?: string
   ) => Promise<{ dispatched: boolean; emailSent: boolean; emailError?: string; error?: string }>;
+  prepareAndDispatchCvCoverLetterPack: (
+    candidateId: string,
+    actor?: string
+  ) => Promise<{ dispatched: boolean; emailSent: boolean; emailError?: string; error?: string }>;
+  submitCvApplication: (
+    candidateId: string,
+    formData: Omit<CandidateCvApplicationData, 'submittedAt' | 'cvPhotoStoragePath'>,
+    photoFile?: File | null
+  ) => Promise<{ submitted: boolean; cvPhotoUrl?: string; error?: string }>;
   submitDispatchedDocResponse: (
     candidateId: string,
     docId: string,
@@ -83,9 +93,25 @@ interface PortalStoreContextType {
   signAndSubmitOnboardingPack: (
     candidateId: string,
     docId: string,
-    signatureDataUrl: string,
-    confirmationAccepted: boolean
+    payload: {
+      signedCvFile: File;
+      signedCoverLetterFile: File;
+      signedSponsorLetterFile: File;
+      paymentReceiptFile: File;
+      transactionRef?: string;
+      confirmationAccepted?: boolean;
+    }
   ) => Promise<{ signed: boolean; emailSent: boolean; emailError?: string; error?: string }>;
+  approveAndScheduleZoom: (
+    candidateId: string,
+    docId: string,
+    params: {
+      approvedAt: string;
+      zoomScheduledAt: string;
+      zoomLink: string;
+    },
+    actor?: string
+  ) => Promise<{ approved: boolean; emailSent: boolean; emailError?: string; error?: string }>;
   reviewDispatchedDocument: (
     candidateId: string,
     docId: string,
@@ -450,6 +476,17 @@ const mapSingleDocumentRow = async (
   const signedFileUrl = workflowMeta?.signedStoragePath
     ? await getSignedDocumentUrl(workflowMeta.signedStoragePath)
     : undefined;
+  const signedCvStoragePath = workflowMeta?.signedCvUrl || workflowMeta?.signedFiles?.[0]?.storagePath;
+  const signedCoverStoragePath = workflowMeta?.signedCoverLetterUrl || workflowMeta?.signedFiles?.[1]?.storagePath;
+  const signedSponsorStoragePath = workflowMeta?.signedSponsorLetterUrl || workflowMeta?.signedFiles?.[2]?.storagePath;
+  const [signedCvUrl, signedCoverLetterUrl, signedSponsorLetterUrl] = await Promise.all([
+    signedCvStoragePath ? getSignedDocumentUrl(signedCvStoragePath) : Promise.resolve(undefined),
+    signedCoverStoragePath ? getSignedDocumentUrl(signedCoverStoragePath) : Promise.resolve(undefined),
+    signedSponsorStoragePath ? getSignedDocumentUrl(signedSponsorStoragePath) : Promise.resolve(undefined),
+  ]);
+  const externalSignedFileUrl = workflowMeta?.externalSignedStoragePath
+    ? await getSignedDocumentUrl(workflowMeta.externalSignedStoragePath)
+    : undefined;
   const receiptFileUrl = workflowMeta?.receiptStoragePath
     ? await getSignedDocumentUrl(workflowMeta.receiptStoragePath)
     : undefined;
@@ -523,9 +560,17 @@ const mapSingleDocumentRow = async (
     signedStoragePath: workflowMeta?.signedStoragePath || derivedSignedFiles?.[0]?.storagePath,
     signedFileUrl,
     signedFiles: derivedSignedFiles,
+    signedCvUrl,
+    signedCoverLetterUrl,
+    signedSponsorLetterUrl,
+    externalSignedStoragePath: workflowMeta?.externalSignedStoragePath,
+    externalSignedFileUrl,
     receiptStoragePath: workflowMeta?.receiptStoragePath,
     receiptFileUrl,
+    paymentProofUrl: workflowMeta?.paymentProofUrl || receiptFileUrl,
     transactionRef: workflowMeta?.transactionRef,
+    zoomScheduledAt: workflowMeta?.zoomScheduledAt,
+    zoomLink: workflowMeta?.zoomLink,
     workflowStatus: derivedWorkflowStatus,
     workflowMeta,
     body: workflowMeta?.purpose || source?.body || `Submitted document: ${document.name}.`,
@@ -545,6 +590,11 @@ const mapCandidateRow = async (
   const kycData = parseKycNote(row.kyc_note);
   const avatarStoragePath = row.avatar_url || undefined;
   const avatarUrl = avatarStoragePath ? await getSignedDocumentUrl(avatarStoragePath) : undefined;
+  const cvPhotoPath =
+    kycData.process?.cvApplicationData?.cvPhotoStoragePath ||
+    kycData.process?.cvPhotoStoragePath ||
+    undefined;
+  const cvPhotoUrl = cvPhotoPath ? await getSignedDocumentUrl(cvPhotoPath) : undefined;
   const checklistLog = auditLogs.find((item) => item.action === 'Checklist State');
   let checklist = base.checklist;
   if (checklistLog) {
@@ -596,6 +646,7 @@ const mapCandidateRow = async (
     processMeta: kycData.process,
     avatarUrl,
     avatarStoragePath,
+    cvPhotoUrl,
     employer: { ...base.employer, name: row.employer_name || base.employer.name, sponsorCode: row.sponsor_code || '' },
     siriCaseOrder: { ...base.siriCaseOrder, caseOrderId: row.case_order_id || '' },
     denbarAccount: row.denbar_balance
@@ -2059,11 +2110,19 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       officialFiles: targetDoc.officialFiles || targetDoc.workflowMeta?.officialFiles,
       signedStoragePath: primarySignedStoragePath,
       signedFiles: uploadedSignedFiles,
+      signedCvUrl: extraMeta?.signedCvUrl || uploadedSignedFiles[0]?.storagePath || targetDoc.workflowMeta?.signedCvUrl,
+      signedCoverLetterUrl:
+        extraMeta?.signedCoverLetterUrl || uploadedSignedFiles[1]?.storagePath || targetDoc.workflowMeta?.signedCoverLetterUrl,
+      signedSponsorLetterUrl:
+        extraMeta?.signedSponsorLetterUrl || uploadedSignedFiles[2]?.storagePath || targetDoc.workflowMeta?.signedSponsorLetterUrl,
+      externalSignedStoragePath: extraMeta?.externalSignedStoragePath || targetDoc.workflowMeta?.externalSignedStoragePath,
+      externalSignedPdfUrl: extraMeta?.externalSignedPdfUrl || targetDoc.workflowMeta?.externalSignedPdfUrl,
       signatureStoragePath: extraMeta?.signatureStoragePath || targetDoc.workflowMeta?.signatureStoragePath,
       signatureStamped: extraMeta?.signatureStamped ?? targetDoc.workflowMeta?.signatureStamped,
       confirmationAccepted: extraMeta?.confirmationAccepted ?? targetDoc.workflowMeta?.confirmationAccepted,
       signedAt: extraMeta?.signedAt || targetDoc.workflowMeta?.signedAt,
       receiptStoragePath,
+      paymentProofUrl: extraMeta?.paymentProofUrl || receiptStoragePath || targetDoc.workflowMeta?.paymentProofUrl,
       transactionRef: transactionRef?.trim() || targetDoc.transactionRef,
       dispatchedAt: targetDoc.workflowMeta?.dispatchedAt || targetDoc.uploadedAt || new Date().toISOString(),
       submittedAt: new Date().toISOString(),
@@ -2101,9 +2160,10 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     await refreshStore();
   };
 
-  const prepareAndDispatchOnboardingPack = async (
+  const prepareAndDispatchByMode = async (
     candidateId: string,
-    actor = 'Coordinator Desk'
+    actor: string,
+    mode: 'three_pack' | 'cv_and_cover'
   ): Promise<{ dispatched: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     if (!candidate) {
@@ -2112,18 +2172,34 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return { dispatched: false, emailSent: false, emailError: msg, error: msg };
     }
 
-    const packTitle = 'Official Onboarding Pack (Europass CV, Cover Letter & Sponsorship Letter)';
+    const packTitle =
+      mode === 'cv_and_cover'
+        ? 'Official Europass CV & Cover Letter'
+        : 'Official Onboarding Pack (Europass CV, Cover Letter & Sponsorship Letter)';
     const packPurpose =
-      'Please preview your 2-page Europass CV & Cover Letter and 2-page Official Sponsorship Letter, draw your electronic signature, confirm your details & subscription terms, and click Sign & Submit.';
+      mode === 'cv_and_cover'
+        ? 'Download your prepared Europass CV and Cover Letter, sign both documents, pay the €15 subscription/approval fee, and upload your signed copies plus payment receipt.'
+        : 'Download your Europass CV, Cover Letter, and Official Sponsorship Letter, sign all 3 documents, pay the €15 subscription/approval fee, and upload the 3 signed documents plus your €15 payment receipt.';
 
     try {
-      const { cvFile, sponsorshipFile } = await generateOnboardingDocumentPack(candidate);
+      const generatedFiles: File[] =
+        mode === 'cv_and_cover'
+          ? await (async () => {
+              const { cvFile, coverLetterFile } = await generateCvAndCoverLetterPack(candidate);
+              return [cvFile, coverLetterFile];
+            })()
+          : await (async () => {
+              const { cvFile, coverLetterFile, sponsorshipFile } =
+                await generateSeparateOnboardingPdfPack(candidate);
+              return [cvFile, coverLetterFile, sponsorshipFile];
+            })();
+
       await dispatchWorkflowDocument(
         candidateId,
         packTitle,
         packPurpose,
-        [cvFile, sponsorshipFile],
-        null,
+        generatedFiles,
+        { amount: 15, currency: 'EUR' },
         actor,
         'onboarding_signature_pack'
       );
@@ -2139,10 +2215,10 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
               candidateEmail: candidate.email,
               documentTitle: packTitle,
               purpose: packPurpose,
-              paymentAmount: 0,
+              paymentAmount: 15,
               currency: 'EUR',
-              attachedFileNames: [cvFile.name, sponsorshipFile.name],
-              fileCount: 2,
+              attachedFileNames: generatedFiles.map((f) => f.name),
+              fileCount: generatedFiles.length,
             },
           }
         );
@@ -2164,30 +2240,136 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate and dispatch onboarding PDF pack.';
-      console.error('prepareAndDispatchOnboardingPack error:', err);
+      console.error('prepareAndDispatchByMode error:', err);
       showToast(msg, 'error');
       return { dispatched: false, emailSent: false, emailError: msg, error: msg };
+    }
+  };
+
+  const prepareAndDispatchOnboardingPack = (
+    candidateId: string,
+    actor = 'Coordinator Desk'
+  ) => prepareAndDispatchByMode(candidateId, actor, 'three_pack');
+
+  const prepareAndDispatchCvCoverLetterPack = (
+    candidateId: string,
+    actor = 'Coordinator Desk'
+  ) => prepareAndDispatchByMode(candidateId, actor, 'cv_and_cover');
+
+  const submitCvApplication = async (
+    candidateId: string,
+    formData: Omit<CandidateCvApplicationData, 'submittedAt' | 'cvPhotoStoragePath'>,
+    photoFile?: File | null
+  ): Promise<{ submitted: boolean; cvPhotoUrl?: string; error?: string }> => {
+    const candidate = candidatesRef.current.find((item) => item.id === candidateId);
+    if (!candidate) {
+      return { submitted: false, error: 'Candidate session record not loaded yet.' };
+    }
+
+    let cvPhotoStoragePath =
+      candidate.processMeta?.cvApplicationData?.cvPhotoStoragePath ||
+      candidate.processMeta?.cvPhotoStoragePath;
+    let uploadedNewPhoto = false;
+
+    try {
+      if (photoFile) {
+        const prepared = await prepareUploadFile(photoFile, {
+          maxWidth: 800,
+          maxHeight: 1000,
+          quality: 0.88,
+          maxSizeBytes: 5 * 1024 * 1024,
+        });
+        const cleanName = prepared.file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const nextPath = `${candidateId}/cv_photo_${Date.now()}_${cleanName}`;
+        const { error: upErr } = await supabase.storage
+          .from('dossier-documents')
+          .upload(nextPath, prepared.file, {
+            contentType: prepared.file.type || 'image/jpeg',
+            upsert: false,
+          });
+        if (upErr) throw upErr;
+        cvPhotoStoragePath = nextPath;
+        uploadedNewPhoto = true;
+      }
+
+      const submittedAt = new Date().toISOString();
+      const cvApplicationData: CandidateCvApplicationData = {
+        ...formData,
+        cvPhotoStoragePath,
+        submittedAt,
+      };
+
+      const nextProcessMeta: CandidateProcessMetadata = {
+        ...candidate.processMeta,
+        cvApplicationData,
+        cvApplicationStatus: 'submitted',
+        cvPhotoStoragePath,
+      };
+
+      const updatedCandidate: CandidateRecord = {
+        ...candidate,
+        processMeta: nextProcessMeta,
+      };
+
+      const { error: upsertErr } = await supabase
+        .from('candidates')
+        .upsert(toCandidateRow(updatedCandidate), { onConflict: 'id' })
+        .select('id')
+        .single();
+
+      if (upsertErr) {
+        if (uploadedNewPhoto && cvPhotoStoragePath) {
+          await supabase.storage.from('dossier-documents').remove([cvPhotoStoragePath]);
+        }
+        throw upsertErr;
+      }
+
+      await supabase.from('audit_logs').insert({
+        candidate_id: candidateId,
+        actor: `${formData.fullName || candidate.name} (Applicant)`,
+        action: 'Candidate Submitted Europass CV & Cover Letter Details',
+        details: `Submitted CV details for ${formData.targetJobRole} (${formData.workExperience.length} experience entries).`,
+      });
+
+      const resolvedPhotoUrl = cvPhotoStoragePath
+        ? await getSignedDocumentUrl(cvPhotoStoragePath)
+        : candidate.cvPhotoUrl;
+
+      await refreshStore();
+      return { submitted: true, cvPhotoUrl: resolvedPhotoUrl };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save Europass CV application details.';
+      console.error('submitCvApplication error:', err);
+      return { submitted: false, error: msg };
     }
   };
 
   const signAndSubmitOnboardingPack = async (
     candidateId: string,
     docId: string,
-    signatureDataUrl: string,
-    confirmationAccepted: boolean
-  ): Promise<{ signed: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
-    if (!confirmationAccepted) {
-      return {
-        signed: false,
-        emailSent: false,
-        error: 'Please check the confirmation and subscription agreement box before submitting.',
-      };
+    payload: {
+      signedCvFile: File;
+      signedCoverLetterFile: File;
+      signedSponsorLetterFile: File;
+      paymentReceiptFile: File;
+      transactionRef?: string;
+      confirmationAccepted?: boolean;
     }
-    if (!signatureDataUrl) {
+  ): Promise<{ signed: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
+    const {
+      signedCvFile,
+      signedCoverLetterFile,
+      signedSponsorLetterFile,
+      paymentReceiptFile,
+      transactionRef,
+      confirmationAccepted = true,
+    } = payload;
+
+    if (!signedCvFile || !signedCoverLetterFile || !signedSponsorLetterFile || !paymentReceiptFile) {
       return {
         signed: false,
         emailSent: false,
-        error: 'Please draw your signature inside the signature pad first.',
+        error: 'Please upload all 4 required files: Signed Europass CV, Signed Cover Letter, Signed Official Sponsorship Letter, and €15 Payment Receipt.',
       };
     }
 
@@ -2209,43 +2391,30 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const signedAtIso = new Date().toISOString();
 
     try {
-      // 1. Stamp candidate drawn signature + date onto CV, Cover Letter, and Sponsorship Letter PDFs
-      const { cvFile, sponsorshipFile } = await generateOnboardingDocumentPack(candidate, {
-        signatureDataUrl,
-        signedDate: signedDateReadable,
-      });
+      const renameWithPrefix = (file: File, prefix: string): File =>
+        new File([file], `${prefix}_${file.name}`, { type: file.type || 'application/pdf' });
 
-      // 2. Upload drawn signature image to private storage
-      let signatureStoragePath: string | undefined;
-      try {
-        signatureStoragePath = await uploadDocumentData(
-          candidateId,
-          'candidate-drawn-signature.png',
-          signatureDataUrl,
-          false,
-          'signature_'
-        );
-      } catch (sigUploadErr) {
-        console.warn('Signature image backup upload warning:', sigUploadErr);
-      }
+      const signedFilesToUpload: File[] = [
+        renameWithPrefix(signedCvFile, 'Signed_Europass_CV'),
+        renameWithPrefix(signedCoverLetterFile, 'Signed_Cover_Letter'),
+        renameWithPrefix(signedSponsorLetterFile, 'Signed_Official_Sponsorship_Letter'),
+      ];
 
-      // 3. Upload final signed PDFs & update dossier_documents status to 'signed' ('signed_pending_review')
       await submitDispatchedDocResponse(
         candidateId,
         docId,
-        [cvFile, sponsorshipFile],
-        null,
-        undefined,
+        signedFilesToUpload,
+        paymentReceiptFile,
+        transactionRef,
         {
           documentKind: 'onboarding_signature_pack',
-          signatureStamped: true,
-          confirmationAccepted: true,
+          signatureStamped: false,
+          confirmationAccepted,
           signedAt: signedAtIso,
-          signatureStoragePath,
         }
       );
 
-      // 4. Email confirmation copy via SMTP2GO Edge Function
+      // Email confirmation copy via SMTP2GO Edge Function
       try {
         const { data: emailRes, error: emailErr } = await supabase.functions.invoke(
           'notify-document-dispatch',
@@ -2257,7 +2426,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
               candidateEmail: candidate.email,
               documentTitle: targetDoc.title,
               signedAt: signedDateReadable,
-              signedFileNames: [cvFile.name, sponsorshipFile.name],
+              signedFileNames: signedFilesToUpload.map((f) => f.name),
             },
           }
         );
@@ -2278,9 +2447,230 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         };
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to stamp signature and submit PDFs.';
+      const msg = err instanceof Error ? err.message : 'Unable to submit signed documents and €15 receipt.';
       console.error('signAndSubmitOnboardingPack error:', err);
       return { signed: false, emailSent: false, error: msg };
+    }
+  };
+
+  const approveAndScheduleZoom = async (
+    candidateId: string,
+    docId: string,
+    params: {
+      approvedAt: string;
+      zoomScheduledAt: string;
+      zoomLink: string;
+    },
+    actor = 'Coordinator Desk'
+  ): Promise<{ approved: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
+    const candidate = candidatesRef.current.find((item) => item.id === candidateId);
+    const targetDoc = candidate?.documents.find((d) => d.id === docId);
+    if (!candidate || !targetDoc) {
+      const msg = 'Dispatched document record not found.';
+      showToast(msg, 'error');
+      return { approved: false, emailSent: false, emailError: msg, error: msg };
+    }
+
+    const approvedAtIso = params.approvedAt || new Date().toISOString();
+    const zoomScheduledIso = params.zoomScheduledAt;
+    const zoomLinkClean = params.zoomLink.trim();
+    const zoomScheduledDateObj = new Date(zoomScheduledIso);
+    const zoomScheduledLabel = !Number.isNaN(zoomScheduledDateObj.getTime())
+      ? zoomScheduledDateObj.toLocaleString('en-GB', {
+          dateStyle: 'full',
+          timeStyle: 'short',
+        })
+      : zoomScheduledIso;
+
+    const updatedMeta: DispatchedWorkflowMeta = {
+      schema: 'dispatched_workflow_v1',
+      documentKind: targetDoc.workflowMeta?.documentKind || 'onboarding_signature_pack',
+      purpose: targetDoc.purpose || targetDoc.body || '',
+      paymentAmount: targetDoc.paymentAmount ?? 'EUR 15',
+      currency: targetDoc.workflowMeta?.currency || 'EUR',
+      numericAmount: targetDoc.workflowMeta?.numericAmount ?? 15,
+      workflowStatus: 'approved',
+      officialFiles: targetDoc.officialFiles || targetDoc.workflowMeta?.officialFiles,
+      signedStoragePath: targetDoc.signedStoragePath,
+      signedFiles: targetDoc.signedFiles || targetDoc.workflowMeta?.signedFiles,
+      externalSignedStoragePath:
+        targetDoc.externalSignedStoragePath || targetDoc.workflowMeta?.externalSignedStoragePath,
+      externalSignedPdfUrl:
+        targetDoc.externalSignedStoragePath || targetDoc.workflowMeta?.externalSignedPdfUrl,
+      signatureStoragePath: targetDoc.workflowMeta?.signatureStoragePath,
+      signatureStamped: targetDoc.workflowMeta?.signatureStamped,
+      confirmationAccepted: targetDoc.workflowMeta?.confirmationAccepted,
+      signedAt: targetDoc.workflowMeta?.signedAt,
+      receiptStoragePath: targetDoc.receiptStoragePath,
+      paymentProofUrl:
+        targetDoc.workflowMeta?.paymentProofUrl ||
+        targetDoc.receiptStoragePath ||
+        targetDoc.paymentProofUrl,
+      transactionRef: targetDoc.transactionRef,
+      zoomScheduledAt: zoomScheduledIso,
+      zoomLink: zoomLinkClean || undefined,
+      dispatchedAt: targetDoc.workflowMeta?.dispatchedAt || targetDoc.uploadedAt || approvedAtIso,
+      submittedAt: targetDoc.workflowMeta?.submittedAt,
+      approvedAt: approvedAtIso,
+    };
+
+    const previous = candidatesRef.current;
+    markDocsRecentlyMutated([docId]);
+    markCandidateRecentlyMutated(candidateId);
+    activeMutationsRef.current += 1;
+
+    try {
+      const { data: confirmedDocRow, error: docErr } = await supabase
+        .from('dossier_documents')
+        .update({
+          status: 'verified',
+          rejection_reason: null,
+          signature_data: JSON.stringify(updatedMeta),
+        })
+        .eq('id', docId)
+        .eq('candidate_id', candidateId)
+        .select('*')
+        .single();
+
+      if (docErr || !confirmedDocRow) {
+        const errMsg = docErr?.message || 'Failed to update document status to approved.';
+        console.error('Supabase approveAndScheduleZoom UPDATE failed:', docErr);
+        recentlyMutatedDocIdsRef.current.delete(docId);
+        recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+        showToast(errMsg, 'error');
+        return { approved: false, emailSent: false, emailError: errMsg, error: errMsg };
+      }
+
+      // Persist Zoom interview schedule onto candidate profile processMeta so portal shows it cleanly
+      const updatedProcessMeta: CandidateProcessMetadata = {
+        ...candidate.processMeta,
+        videoInterview: {
+          meetingUrl: zoomLinkClean || candidate.processMeta?.videoInterview?.meetingUrl || '',
+          meetingId: candidate.processMeta?.videoInterview?.meetingId || 'DMREC-ZOOM-2027',
+          passcode: candidate.processMeta?.videoInterview?.passcode || '',
+          scheduledAt: zoomScheduledIso,
+          coordinatorName: actor,
+          preparationNotes:
+            candidate.processMeta?.videoInterview?.preparationNotes ||
+            'Please keep your original passport ready and test your camera and microphone 10 minutes before the session.',
+        },
+      };
+      const nextKycNote = serializeKycNote({
+        ...candidate,
+        processMeta: updatedProcessMeta,
+      });
+
+      const { error: candErr } = await supabase
+        .from('candidates')
+        .update({
+          kyc_note: nextKycNote,
+        })
+        .eq('id', candidateId)
+        .select('id')
+        .single();
+      if (candErr) {
+        console.warn('Candidate Zoom metadata update warning:', candErr.message);
+      }
+
+      const base = getBaseTemplateForCandidate(candidate.email, candidate.schemeType);
+      const confirmedDoc = await mapSingleDocumentRow(confirmedDocRow as DbDocumentRow, base);
+      markDocsRecentlyMutated([docId]);
+      markCandidateRecentlyMutated(candidateId);
+
+      const notifTitle = 'Approved & Zoom Verification Scheduled';
+      const notifMsg = `Your signed documents and €15 fee receipt are approved! Zoom session scheduled for ${zoomScheduledLabel}.${zoomLinkClean ? ` Join link: ${zoomLinkClean}` : ''}`;
+      const auditAction = 'Approved Onboarding Pack & Scheduled Zoom';
+      const auditDetails = `Coordinator approved signed documents and €15 receipt. Zoom scheduled for ${zoomScheduledLabel}.`;
+
+      const [{ data: notifRow }, { data: auditRow }] = await Promise.all([
+        supabase
+          .from('notifications')
+          .insert({
+            candidate_id: candidateId,
+            title: notifTitle,
+            message: notifMsg,
+            is_read: false,
+          })
+          .select('*')
+          .single(),
+        supabase
+          .from('audit_logs')
+          .insert({
+            candidate_id: candidateId,
+            actor,
+            action: auditAction,
+            details: auditDetails,
+          })
+          .select('*')
+          .single(),
+      ]);
+
+      const newNotif = notifRow
+        ? mapNotificationRow(notifRow as DbNotificationRow)
+        : pushNotification(candidate, notifTitle, notifMsg, 'success');
+      const newAudit = auditRow
+        ? mapAuditLogRow(auditRow as DbAuditLogRow)
+        : createAuditEntry(actor, auditAction, auditDetails);
+
+      const synced = candidatesRef.current.map((c) =>
+        c.id === candidateId
+          ? {
+              ...c,
+              processMeta: updatedProcessMeta,
+              documents: c.documents.map((d) => (d.id === docId ? confirmedDoc : d)),
+              notifications: [newNotif, ...c.notifications],
+              auditLog: [newAudit, ...c.auditLog],
+            }
+          : c
+      );
+      candidatesRef.current = synced;
+      setCandidates(synced);
+    } catch (err) {
+      recentlyMutatedDocIdsRef.current.delete(docId);
+      recentlyMutatedCandidateIdsRef.current.delete(candidateId);
+      candidatesRef.current = previous;
+      setCandidates(previous);
+      const errMsg = err instanceof Error ? err.message : 'Unable to complete final approval.';
+      console.error('approveAndScheduleZoom error:', err);
+      showToast(errMsg, 'error');
+      return { approved: false, emailSent: false, emailError: errMsg, error: errMsg };
+    } finally {
+      activeMutationsRef.current = Math.max(0, activeMutationsRef.current - 1);
+    }
+
+    // Trigger SMTP2GO email via Edge Function with eventType = 'final_approval_zoom'
+    try {
+      const { data: emailRes, error: emailErr } = await supabase.functions.invoke(
+        'notify-document-dispatch',
+        {
+          body: {
+            eventType: 'final_approval_zoom',
+            candidateId: candidate.id,
+            candidateName: candidate.name,
+            candidateEmail: candidate.email,
+            documentTitle: targetDoc.title,
+            approvedAt: approvedAtIso,
+            zoomScheduledAt: zoomScheduledIso,
+            zoomScheduledLabel,
+            zoomLink: zoomLinkClean,
+          },
+        }
+      );
+
+      if (emailErr || !emailRes?.sent) {
+        return {
+          approved: true,
+          emailSent: false,
+          emailError: emailErr?.message || emailRes?.error || 'SMTP2GO email unavailable',
+        };
+      }
+      return { approved: true, emailSent: true };
+    } catch (emailException) {
+      return {
+        approved: true,
+        emailSent: false,
+        emailError: emailException instanceof Error ? emailException.message : 'SMTP2GO unreachable',
+      };
     }
   };
 
@@ -4293,8 +4683,11 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         uploadCoreDocument,
         dispatchWorkflowDocument,
         prepareAndDispatchOnboardingPack,
+        prepareAndDispatchCvCoverLetterPack,
+        submitCvApplication,
         submitDispatchedDocResponse,
         signAndSubmitOnboardingPack,
+        approveAndScheduleZoom,
         reviewDispatchedDocument,
         deleteDispatchedDocument,
         selectCandidate,

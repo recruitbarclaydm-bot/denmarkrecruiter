@@ -8,6 +8,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useToast } from '@/context/ToastContext';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { DispatchDocumentModal } from '@/components/admin/DispatchDocumentModal';
+import { FinalApprovalZoomModal } from '@/components/admin/FinalApprovalZoomModal';
 import { CandidateQueue, QueueFunnelKey } from '@/components/admin/CandidateQueue';
 import { DossierHeader } from '@/components/admin/DossierHeader';
 import { StageStepper } from '@/components/admin/StageStepper';
@@ -89,6 +90,8 @@ export default function AdminPage() {
     approveKyc,
     rejectKyc,
     prepareAndDispatchOnboardingPack,
+    prepareAndDispatchCvCoverLetterPack,
+    approveAndScheduleZoom,
     setCandidateStage,
     refreshStore,
     adminCrmMetadata,
@@ -167,6 +170,10 @@ export default function AdminPage() {
   const [isConfirmVerifyAllOpen, setIsConfirmVerifyAllOpen] = useState(false);
   const [isVerifyingSingleDoc, setIsVerifyingSingleDoc] = useState(false);
   const [preparingCandidateId, setPreparingCandidateId] = useState<string | null>(null);
+  const [approvalModalTarget, setApprovalModalTarget] = useState<{
+    candidateId: string;
+    docId: string;
+  } | null>(null);
 
   // Sync dark theme class for consistent Coordinator Desk contrast
   useEffect(() => {
@@ -595,22 +602,69 @@ export default function AdminPage() {
     }
   };
 
-  const handlePrepareAndDispatch = async (targetCandidateId: string) => {
+  const handleOpenStorageFile = async (storagePath: string) => {
+    if (!storagePath) return;
+    const win = window.open('about:blank', '_blank');
+    const url = await getSignedDocumentUrl(storagePath);
+    if (win) win.location.href = url;
+  };
+
+  const handleOpenApprovalModal = (candidateId: string, docId: string) => {
+    setApprovalModalTarget({ candidateId, docId });
+  };
+
+  const handleConfirmFinalApproval = async (params: {
+    approvedAt: string;
+    zoomScheduledAt: string;
+    zoomLink: string;
+  }) => {
+    if (!approvalModalTarget) return;
+    const res = await approveAndScheduleZoom(
+      approvalModalTarget.candidateId,
+      approvalModalTarget.docId,
+      params,
+      user.name
+    );
+    if (!res.approved) return;
+    const targetName =
+      candidates.find((c) => c.id === approvalModalTarget.candidateId)?.name || 'candidate';
+    setApprovalModalTarget(null);
+    if (res.emailSent) {
+      showToast(
+        `Approved ${targetName} & sent Zoom schedule email via SMTP2GO.`,
+        'success'
+      );
+    } else {
+      showToast(
+        `Approved ${targetName} & scheduled Zoom (SMTP2GO email skipped: ${res.emailError || 'unavailable'}).`,
+        'warning'
+      );
+    }
+  };
+
+  const handlePrepareAndDispatch = async (targetCandidateId: string, mode: 'three_pack' | 'cv_and_cover' = 'three_pack') => {
     if (preparingCandidateId) return;
     const targetCand = candidates.find((c) => c.id === targetCandidateId);
     setPreparingCandidateId(targetCandidateId);
     try {
-      const res = await prepareAndDispatchOnboardingPack(targetCandidateId, user.name);
+      const res =
+        mode === 'cv_and_cover'
+          ? await prepareAndDispatchCvCoverLetterPack(targetCandidateId, user.name)
+          : await prepareAndDispatchOnboardingPack(targetCandidateId, user.name);
       if (!res.dispatched) return;
       const candLabel = targetCand?.name || 'candidate';
+      const labelDesc =
+        mode === 'cv_and_cover'
+          ? 'Europass CV & Cover Letter'
+          : '3-Pack (CV, Cover Letter & Sponsorship Letter)';
       if (res.emailSent) {
         showToast(
-          `Generated & dispatched CV/Cover Letter + Sponsorship Letter for ${candLabel} and emailed via SMTP2GO.`,
+          `Generated & dispatched ${labelDesc} for ${candLabel} and emailed via SMTP2GO.`,
           'success'
         );
       } else {
         showToast(
-          `Prepared & dispatched PDFs for ${candLabel} (SMTP2GO email notice skipped: ${res.emailError || 'unavailable'}).`,
+          `Prepared & dispatched ${labelDesc} for ${candLabel} (SMTP2GO email notice skipped: ${res.emailError || 'unavailable'}).`,
           'warning'
         );
       }
@@ -1278,6 +1332,8 @@ Please log in to complete your KYC declaration and review official documents.`;
       onNavigateQueue={handleNavigateQueue}
       onPrepareAndDispatch={(id) => void handlePrepareAndDispatch(id)}
       preparingCandidateId={preparingCandidateId}
+      onApproveSignedPack={handleOpenApprovalModal}
+      onOpenStorageFile={(path) => void handleOpenStorageFile(path)}
     />
   );
 
@@ -1413,14 +1469,22 @@ Please log in to complete your KYC declaration and review official documents.`;
           {/* Main Dossier Workspace */}
           <div className={`${activeMobileSection === 'queue' ? 'hidden lg:block' : 'block'} min-w-0 space-y-4`}>
             {/* Dossier Header & Connected 6-Stage Stepper Card */}
-            <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm">
+            <div>
               <DossierHeader
                 candidate={activeCandidate}
                 passportAlert={passportValidityAlert}
                 slaAlert={slaWarningAlert}
                 isExportingZip={isExportingZip}
                 isPreparingPack={preparingCandidateId === activeCandidate.id}
-                onPrepareAndDispatch={() => void handlePrepareAndDispatch(activeCandidate.id)}
+                pendingSignedPackDoc={
+                  dispatchedDocs.find(
+                    (d) => d.status === 'signed_pending_review' || d.workflowStatus === 'signed'
+                  ) || null
+                }
+                onApproveSignedPack={handleOpenApprovalModal}
+                onOpenStorageFile={(path) => void handleOpenStorageFile(path)}
+                onPrepareAndDispatch={() => void handlePrepareAndDispatch(activeCandidate.id, 'three_pack')}
+                onPrepareAndDispatchCvOnly={() => void handlePrepareAndDispatch(activeCandidate.id, 'cv_and_cover')}
                 onOpenDispatchModal={openDispatchModal}
                 onAdvanceStage={handleStageAdvance}
                 onOpenContractGenerator={() => setIsContractGeneratorOpen(true)}
@@ -1430,13 +1494,15 @@ Please log in to complete your KYC declaration and review official documents.`;
                 onOpenScorecardTab={() => setActiveTab('interviews')}
               />
 
-              <StageStepper
-                candidate={activeCandidate}
-                onSelectStage={handleSetStage}
-                onRollback={handleStageRollback}
-                onAdvance={handleStageAdvance}
-              />
-            </section>
+              <div className="mt-4 rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900/60 p-4 shadow-sm">
+                <StageStepper
+                  candidate={activeCandidate}
+                  onSelectStage={handleSetStage}
+                  onRollback={handleStageRollback}
+                  onAdvance={handleStageAdvance}
+                />
+              </div>
+            </div>
 
             {/* Primary Dossier Column (Full Remaining Width) */}
             <div className="min-w-0 space-y-4">
@@ -2564,6 +2630,25 @@ Please log in to complete your KYC declaration and review official documents.`;
         onClose={closeDispatchModal}
         candidate={activeCandidate}
       />
+
+      {/* Final €15 Receipt + Signed Pack Approval & 2-Hour Zoom Scheduler Modal */}
+      {(() => {
+        const modalCandidate = approvalModalTarget
+          ? candidates.find((c) => c.id === approvalModalTarget.candidateId) || activeCandidate
+          : activeCandidate;
+        const modalDoc = approvalModalTarget
+          ? modalCandidate.documents.find((d) => d.id === approvalModalTarget.docId) || null
+          : null;
+        return (
+          <FinalApprovalZoomModal
+            isOpen={Boolean(approvalModalTarget && modalDoc)}
+            onClose={() => setApprovalModalTarget(null)}
+            candidate={modalCandidate}
+            doc={modalDoc}
+            onConfirm={handleConfirmFinalApproval}
+          />
+        );
+      })()}
 
       {/* Full Document Preview Modal */}
       <DocPreviewModal

@@ -4,7 +4,7 @@ import React from 'react';
 import { CandidateRecord } from '@/types';
 import { findCountryByNameOrNationality } from '@/data/countryDialCodes';
 import { getKycBadge, getDocBadge } from '@/lib/statusBadges';
-import { Search, Globe, Send, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { Search, Globe, Send, RefreshCw, CheckCircle2, FileText, Receipt, ExternalLink } from 'lucide-react';
 
 export type QueueFunnelKey = 'all' | 'needs_kyc' | 'doc_issues' | 'docs_pending' | 'stage4' | 'ready';
 
@@ -28,6 +28,8 @@ export interface CandidateQueueProps {
   onNavigateQueue?: (direction: 'up' | 'down') => void;
   onPrepareAndDispatch?: (candidateId: string) => void;
   preparingCandidateId?: string | null;
+  onApproveSignedPack?: (candidateId: string, docId: string) => void;
+  onOpenStorageFile?: (storagePath: string) => void;
 }
 
 export const CandidateQueue: React.FC<CandidateQueueProps> = ({
@@ -50,6 +52,8 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
   onNavigateQueue,
   onPrepareAndDispatch,
   preparingCandidateId,
+  onApproveSignedPack,
+  onOpenStorageFile,
 }) => {
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
 
@@ -246,9 +250,96 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
                 </span>
               </div>
 
-              {/* Line 3: Prepare & Dispatch Action on KYC-submitted candidate rows */}
-              {onPrepareAndDispatch &&
-                ['submitted', 'verified', 'approved'].includes(String(c.kycStatus || '').trim().toLowerCase()) && (() => {
+              {/* Line 3: Review Signed Docs + €15 Receipt + Approve OR Prepare & Dispatch */}
+              {(() => {
+                const pendingReviewDoc = c.documents.find(
+                  (d) =>
+                    (d.category === 'admin_dispatched' || d.isDispatchedByAdmin) &&
+                    (d.status === 'signed_pending_review' || d.workflowStatus === 'signed')
+                );
+
+                if (pendingReviewDoc && onApproveSignedPack) {
+                  const signedList =
+                    pendingReviewDoc.signedFiles && pendingReviewDoc.signedFiles.length > 0
+                      ? pendingReviewDoc.signedFiles
+                      : pendingReviewDoc.signedStoragePath
+                      ? [{ name: 'Signed Doc', storagePath: pendingReviewDoc.signedStoragePath }]
+                      : [];
+                  const slotLabels = [
+                    'Signed CV',
+                    'Signed Cover Letter',
+                    'Signed Sponsor Letter',
+                  ];
+
+                  return (
+                    <div className="mt-2.5 pl-5 pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {onOpenStorageFile &&
+                            signedList.map((sf, idx) => (
+                              <button
+                                key={`${sf.storagePath}-${idx}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenStorageFile(sf.storagePath);
+                                }}
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800 text-[10px] font-bold ${focusRing}`}
+                              >
+                                <FileText className="w-2.5 h-2.5" />
+                                <span>{slotLabels[idx] || sf.name}</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </button>
+                            ))}
+                          {pendingReviewDoc.externalSignedStoragePath && onOpenStorageFile && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenStorageFile(pendingReviewDoc.externalSignedStoragePath || '');
+                              }}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 text-[10px] font-bold ${focusRing}`}
+                            >
+                              <FileText className="w-2.5 h-2.5" />
+                              <span>Ext PDF</span>
+                            </button>
+                          )}
+                          {pendingReviewDoc.receiptStoragePath && onOpenStorageFile && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenStorageFile(pendingReviewDoc.receiptStoragePath || '');
+                              }}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800 text-[10px] font-bold ${focusRing}`}
+                            >
+                              <Receipt className="w-2.5 h-2.5" />
+                              <span>€15 Receipt</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </button>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onApproveSignedPack(c.id, pendingReviewDoc.id);
+                          }}
+                          className={`px-2.5 py-1 text-[10px] font-bold rounded-md bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm flex items-center gap-1 transition-colors shrink-0 ${focusRing}`}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Approve</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (
+                  onPrepareAndDispatch &&
+                  ['submitted', 'verified', 'approved'].includes(String(c.kycStatus || '').trim().toLowerCase())
+                ) {
                   const packDoc = c.documents.find(
                     (d) => d.workflowMeta?.documentKind === 'onboarding_signature_pack'
                   );
@@ -257,9 +348,7 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
                     <div className="mt-2.5 pl-5 flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                       <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                         {packDoc
-                          ? packDoc.workflowStatus === 'signed' || packDoc.status === 'signed_pending_review'
-                            ? 'Pack Signed'
-                            : packDoc.workflowStatus === 'approved' || packDoc.status === 'verified'
+                          ? packDoc.workflowStatus === 'approved' || packDoc.status === 'verified'
                             ? 'Pack Approved'
                             : 'Pack Dispatched'
                           : 'KYC Ready for Pack'}
@@ -288,7 +377,10 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
                       </button>
                     </div>
                   );
-                })()}
+                }
+
+                return null;
+              })()}
             </div>
           );
         })}

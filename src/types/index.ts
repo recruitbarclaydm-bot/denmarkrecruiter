@@ -62,12 +62,20 @@ export interface DispatchedWorkflowMeta {
   officialFiles?: StoredFileAttachment[];
   signedStoragePath?: string;
   signedFiles?: StoredFileAttachment[];
+  signedCvUrl?: string;
+  signedCoverLetterUrl?: string;
+  signedSponsorLetterUrl?: string;
+  externalSignedStoragePath?: string;
+  externalSignedPdfUrl?: string;
   signatureStoragePath?: string;
   signatureStamped?: boolean;
   confirmationAccepted?: boolean;
   signedAt?: string;
   receiptStoragePath?: string;
+  paymentProofUrl?: string;
   transactionRef?: string;
+  zoomScheduledAt?: string;
+  zoomLink?: string;
   dispatchedAt: string;
   submittedAt?: string;
   approvedAt?: string;
@@ -107,9 +115,17 @@ export interface DocumentRecord {
   signedStoragePath?: string;
   signedFileUrl?: string;
   signedFiles?: StoredFileAttachment[];
+  signedCvUrl?: string;
+  signedCoverLetterUrl?: string;
+  signedSponsorLetterUrl?: string;
+  externalSignedStoragePath?: string;
+  externalSignedFileUrl?: string;
   receiptStoragePath?: string;
   receiptFileUrl?: string;
+  paymentProofUrl?: string;
   transactionRef?: string;
+  zoomScheduledAt?: string;
+  zoomLink?: string;
   workflowStatus?: DispatchedWorkflowStatus;
   workflowMeta?: DispatchedWorkflowMeta;
 }
@@ -170,6 +186,34 @@ export interface InterviewPreparationChecklist {
   quietRoomAndTechTested: boolean;
 }
 
+export interface CvWorkExperienceEntry {
+  id: string;
+  role: string;
+  employer: string;
+  dates: string;
+  duties: string;
+}
+
+export interface CandidateCvApplicationData {
+  fullName: string;
+  dob: string;
+  gender: string;
+  nationality: string;
+  email: string;
+  phone: string;
+  address: string;
+  passportNumber: string;
+  passportExpiry?: string;
+  cvPhotoStoragePath?: string;
+  targetJobRole: string;
+  summary: string;
+  workExperience: CvWorkExperienceEntry[];
+  education: string;
+  languages: string;
+  skills: string;
+  submittedAt: string;
+}
+
 export interface CandidateProcessMetadata {
   serviceFeeTransaction?: ServiceFeeTransaction;
   videoInterview?: VideoInterviewSchedule;
@@ -180,6 +224,9 @@ export interface CandidateProcessMetadata {
   messages?: DirectCoordinatorMessage[];
   prepChecklist?: InterviewPreparationChecklist;
   signatureStoragePath?: string;
+  cvApplicationData?: CandidateCvApplicationData;
+  cvApplicationStatus?: 'not_submitted' | 'submitted';
+  cvPhotoStoragePath?: string;
 }
 
 export interface AdminCrmMetadata {
@@ -263,6 +310,7 @@ export interface CandidateRecord {
   signatureTimestamp?: string;
   avatarUrl?: string;
   avatarStoragePath?: string;
+  cvPhotoUrl?: string;
   extendedKyc?: Partial<NepalKycDetails>;
   processMeta?: CandidateProcessMetadata;
   schemeType?: SchemeType;

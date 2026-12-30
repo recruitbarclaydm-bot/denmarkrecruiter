@@ -29,7 +29,7 @@ export const StageStepper: React.FC<StageStepperProps> = ({
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
 
   return (
-    <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
+    <div className="space-y-3">
       {/* Connected 6-Stage Horizontal Stepper */}
       <div className="flex items-center w-full overflow-x-auto pb-1">
         {PIPELINE_STEPS.map((step, idx) => {
