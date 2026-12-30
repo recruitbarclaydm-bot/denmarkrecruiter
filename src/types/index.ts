@@ -53,6 +53,7 @@ export interface StoredFileAttachment {
 
 export interface DispatchedWorkflowMeta {
   schema: 'dispatched_workflow_v1';
+  documentKind?: 'onboarding_signature_pack' | 'standard';
   purpose: string;
   paymentAmount?: string | null;
   currency?: 'EUR' | 'NPR' | 'USD';
@@ -61,6 +62,10 @@ export interface DispatchedWorkflowMeta {
   officialFiles?: StoredFileAttachment[];
   signedStoragePath?: string;
   signedFiles?: StoredFileAttachment[];
+  signatureStoragePath?: string;
+  signatureStamped?: boolean;
+  confirmationAccepted?: boolean;
+  signedAt?: string;
   receiptStoragePath?: string;
   transactionRef?: string;
   dispatchedAt: string;

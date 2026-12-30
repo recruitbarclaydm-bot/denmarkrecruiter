@@ -57,21 +57,33 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const smtpUser = Deno.env.get("SMTP_USER")?.trim() || "";
-    const smtpPass = Deno.env.get("SMTP_PASS")?.trim() || "";
-    const smtpFromEmail = Deno.env.get("SMTP_FROM_EMAIL")?.trim() || smtpUser;
+    const smtpHost = Deno.env.get("SMTP_HOST")?.trim() || "mail.smtp2go.com";
+    const smtpPortRaw = Number(Deno.env.get("SMTP_PORT")?.trim() || "587");
+    const smtpPort = Number.isFinite(smtpPortRaw) && smtpPortRaw > 0 ? smtpPortRaw : 587;
+    const smtpUser = Deno.env.get("SMTP2GO_USERNAME")?.trim() || Deno.env.get("SMTP_USER")?.trim() || "";
+    const smtpPass = Deno.env.get("SMTP2GO_PASSWORD")?.trim() || Deno.env.get("SMTP_PASS")?.trim() || "";
+    const smtpFromEmail =
+      Deno.env.get("SMTP_FROM_EMAIL")?.trim() ||
+      Deno.env.get("SMTP2GO_FROM_EMAIL")?.trim() ||
+      (smtpUser.includes("@") ? smtpUser : "noreply@dmrec.in.net");
     const senderName = Deno.env.get("SMTP_FROM_NAME")?.trim() || "DMREC Coordinator Desk";
+    const portalBaseUrl = (Deno.env.get("PORTAL_BASE_URL")?.trim() || "https://www.dmrec.in.net/portal").replace(/\/+$/, "");
 
     if (!smtpUser || !smtpPass) {
       return jsonResponse(500, {
         sent: false,
-        error: "SMTP_USER or SMTP_PASS secret is not configured in Supabase Edge Function secrets.",
+        error: "SMTP2GO_USERNAME/SMTP_USER or SMTP2GO_PASSWORD/SMTP_PASS secret is not configured in Supabase Edge Function secrets.",
       });
     }
 
     const payload = await req.json();
     const rawEventType = String(payload?.eventType || payload?.type || "dispatched").trim().toLowerCase();
-    const eventType = rawEventType === "approved" ? "approved" : "dispatched";
+    const eventType =
+      rawEventType === "approved"
+        ? "approved"
+        : rawEventType === "signed_confirmation" || rawEventType === "signed"
+        ? "signed_confirmation"
+        : "dispatched";
 
     // Support both direct client invoke payload AND Supabase Database Webhook payload ({ record })
     const candidateId = String(payload?.candidateId || payload?.record?.candidate_id || "").trim();
@@ -167,7 +179,11 @@ Deno.serve(async (req: Request) => {
       : "";
     const hasMultipleFiles = fileCount > 1 || attachedFileNames.length > 1;
     const effectiveFileCount = Math.max(fileCount, attachedFileNames.length);
-    const portalUrl = "https://dmrec.in.net/portal";
+    const portalUrl = portalBaseUrl;
+    const signedAtLabel = String(payload?.signedAt || new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })).trim();
+    const signedFileNames: string[] = Array.isArray(payload?.signedFileNames)
+      ? payload.signedFileNames.map((n: unknown) => String(n || "").trim()).filter(Boolean)
+      : [];
     const safeZoomUrl = /^https?:\/\//i.test(zoomLink) ? zoomLink : "";
     const hasZoomSchedule = Boolean(zoomDateTime || zoomMeetingId || zoomPasscode || safeZoomUrl);
     const formattedZoomDateCet = zoomDateTime ? formatZoomScheduleCet(zoomDateTime) : "";
@@ -175,7 +191,9 @@ Deno.serve(async (req: Request) => {
     const subject =
       eventType === "approved"
         ? `Document Verified & Approved — Next Step: Zoom Verification (${documentTitle})`
-        : `New Document Ready in Your DMREC Portal: ${documentTitle}`;
+        : eventType === "signed_confirmation"
+        ? `Signed Copy Confirmation — ${documentTitle}`
+        : `New Document Ready to Sign in Your DMREC Portal: ${documentTitle}`;
 
     const textLines =
       eventType === "approved"
@@ -204,11 +222,32 @@ Deno.serve(async (req: Request) => {
             senderName,
             "Denmark Seasonal Recruitment Schemes",
           ]
+        : eventType === "signed_confirmation"
+        ? [
+            `Dear ${safeCandidateName},`,
+            "",
+            `This is a confirmation copy that you have digitally signed and submitted your official document pack on ${signedAtLabel}.`,
+            "",
+            `Document Pack: ${documentTitle}`,
+            `Status: Submitted — Under Coordinator Review`,
+            ...(signedFileNames.length > 0
+              ? [
+                  "Final Signed PDF Copies Saved to Your Dossier:",
+                  ...signedFileNames.map((n, idx) => `${idx + 1}. ${n}`),
+                ]
+              : []),
+            "",
+            `You can review or download your final stamped signed PDFs anytime from your Candidate Portal: ${portalUrl}`,
+            "",
+            "Best regards,",
+            senderName,
+            "Denmark Seasonal Recruitment Schemes",
+          ]
         : [
             `Dear ${safeCandidateName},`,
             "",
             hasMultipleFiles
-              ? `Your recruitment coordinator has uploaded ${effectiveFileCount} official documents to your DMREC Candidate Portal for your review and response.`
+              ? `Your recruitment coordinator has prepared and dispatched ${effectiveFileCount} official documents to your DMREC Candidate Portal for your review, signature, and submission.`
               : `Your recruitment coordinator has uploaded a new official document to your DMREC Candidate Portal for your review and response.`,
             "",
             `Document Title: ${documentTitle}`,
@@ -224,17 +263,12 @@ Deno.serve(async (req: Request) => {
               : []),
             ...(hasPayment ? [`Processing Fee: ${formattedPayment}`] : []),
             "",
-            "How to complete this request:",
+            "How to sign and submit:",
             `1. Open your DMREC Candidate Portal (${portalUrl}) and sign in with your registered email and password.`,
-            '2. Go to the "Action Requests & Receipts" tab.',
-            hasMultipleFiles
-              ? `3. Download all ${effectiveFileCount} attached official documents, review all details, and complete your signatures.`
-              : "3. Download the official document, review all details, and complete your signature.",
-            hasPayment
-              ? `4. Upload your signed document${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} along with your ${formattedPayment} payment receipt and submit.`
-              : `4. Upload your signed document copy${hasMultipleFiles ? "(s) (or a combined PDF)" : ""} and click Submit.`,
+            '2. Open the "Action Requests & Receipts" tab (or click Review & Sign on the popup).',
+            "3. Preview each document, draw your electronic signature, check the confirmation box, and click Sign & Submit.",
             "",
-            `Direct Portal Link: ${portalUrl}`,
+            `Sign Now on Portal: ${portalUrl}`,
             "",
             "If you have any questions, please message your coordinator directly inside the portal Support tab.",
             "",
@@ -246,6 +280,8 @@ Deno.serve(async (req: Request) => {
     const headerSubtitle =
       eventType === "approved"
         ? "Document Verified &amp; Approved"
+        : eventType === "signed_confirmation"
+        ? "Signed Document Confirmation Copy"
         : "Document &amp; Action Request Ready";
 
     const approvedBodyHtml = `
@@ -430,6 +466,50 @@ Deno.serve(async (req: Request) => {
                 Need assistance? Reply to your coordinator directly through the Coordinator Support tab inside your portal.
               </p>`;
 
+    const signedConfirmationBodyHtml = `
+              <p style="margin:0 0 16px 0;">Dear <strong>${escapeHtml(safeCandidateName)}</strong>,</p>
+              <p style="margin:0 0 18px 0;">
+                Thank you. This email serves as your official confirmation copy that you have digitally signed and submitted
+                <strong>${escapeHtml(documentTitle)}</strong> on <strong>${escapeHtml(signedAtLabel)}</strong>.
+              </p>
+
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;margin-bottom:20px;">
+                <tr>
+                  <td style="padding:16px 18px;">
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:#047857;margin-bottom:6px;">
+                      Submission Confirmation
+                    </div>
+                    <div style="font-size:15px;font-weight:700;color:#065f46;margin-bottom:8px;">
+                      Status: Signed &mdash; Under Coordinator Review
+                    </div>
+                    ${
+                      signedFileNames.length > 0
+                        ? `<div style="font-size:12px;font-weight:700;color:#047857;margin-bottom:4px;">Final Stamped Signed PDFs:</div>
+                           <ul style="margin:0;padding-left:18px;font-size:13px;color:#065f46;">
+                             ${signedFileNames
+                               .map((name, idx) => `<li style="margin-bottom:3px;"><strong>${idx + 1}.</strong> ${escapeHtml(name)}</li>`)
+                               .join("")}
+                           </ul>`
+                        : ""
+                    }
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 0 20px 0;">
+                <tr>
+                  <td align="center" style="border-radius:8px;background-color:#10b981;">
+                    <a href="${portalUrl}" target="_blank" style="display:inline-block;padding:12px 22px;font-size:14px;font-weight:700;color:#0f172a;text-decoration:none;">
+                      View Signed Documents in Portal &rarr;
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;font-size:13px;color:#64748b;">
+                Our Coordinator Desk will now perform final verification of your signed documents and update your dossier stage.
+              </p>`;
+
     const htmlBody = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -454,7 +534,13 @@ Deno.serve(async (req: Request) => {
           </tr>
           <tr>
             <td style="padding:28px;font-size:14px;line-height:1.6;color:#334155;">
-              ${eventType === "approved" ? approvedBodyHtml : dispatchedBodyHtml}
+              ${
+                eventType === "approved"
+                  ? approvedBodyHtml
+                  : eventType === "signed_confirmation"
+                  ? signedConfirmationBodyHtml
+                  : dispatchedBodyHtml
+              }
             </td>
           </tr>
           <tr>
@@ -470,10 +556,10 @@ Deno.serve(async (req: Request) => {
 </html>`;
 
     const transporter = nodemailer.createTransport({
-      host: "smtp.gmail.com",
-      port: 587,
-      secure: false,
-      requireTLS: true,
+      host: smtpHost,
+      port: smtpPort,
+      secure: smtpPort === 465,
+      requireTLS: smtpPort === 587,
       auth: {
         user: smtpUser,
         pass: smtpPass,

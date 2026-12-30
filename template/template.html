@@ -1,0 +1,907 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{full_name}} - CV &amp; Cover Letter</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --navy: #0E4194;
+      --navy-dark: #0A3070;
+      --gold: #D99B26;
+      --sidebar-bg: #F4F7FB;
+      --border-soft: #DCE5F2;
+      --text-main: #1E293B;
+      --text-muted: #334155;
+    }
+
+    html,
+    body {
+      width: 210mm;
+      background: #ffffff;
+      color: var(--text-main);
+      font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .page {
+      position: relative;
+      width: 210mm;
+      height: 297mm;
+      background: #ffffff;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      page-break-after: always;
+      break-after: page;
+    }
+
+    .page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    /* Shared Top/Bottom Sleek Navy & Gold Accent Bars */
+    .accent-bar-top {
+      width: 100%;
+      flex-shrink: 0;
+    }
+
+    .accent-navy {
+      height: 6.5pt;
+      background: var(--navy);
+      width: 100%;
+    }
+
+    .accent-gold {
+      height: 2.5pt;
+      background: var(--gold);
+      width: 100%;
+    }
+
+    .accent-bar-bottom {
+      width: 100%;
+      flex-shrink: 0;
+      margin-top: auto;
+    }
+
+    /* ================= PAGE 1: CV ================= */
+    .cv-container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 16pt 24pt 14pt 24pt;
+    }
+
+    /* Header Section */
+    .cv-header {
+      display: flex;
+      align-items: center;
+      gap: 16pt;
+      padding-bottom: 12pt;
+    }
+
+    .cv-photo-wrap {
+      width: 96pt;
+      height: 96pt;
+      border-radius: 50%;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 2.5pt solid var(--gold);
+      background: #ffffff;
+    }
+
+    .cv-photo-wrap img,
+    .cl-photo-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center 20%;
+      display: block;
+    }
+
+    .cv-header-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .cv-name {
+      font-size: 20pt;
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.15;
+      letter-spacing: -0.015em;
+      margin-bottom: 6pt;
+    }
+
+    .cv-contact-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4.5pt 12pt;
+    }
+
+    .cv-contact-item {
+      display: flex;
+      align-items: center;
+      gap: 6pt;
+      font-size: 9pt;
+      font-weight: 600;
+      color: var(--text-main);
+      line-height: 1.25;
+      min-width: 0;
+    }
+
+    .cv-contact-item.full-span {
+      grid-column: 1 / -1;
+    }
+
+    .cv-icon {
+      width: 14.5pt;
+      height: 14.5pt;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .cv-europass-wrap {
+      flex-shrink: 0;
+      align-self: flex-start;
+      padding-top: 2pt;
+    }
+
+    .cv-europass {
+      width: 86pt;
+      height: auto;
+      display: block;
+      object-fit: contain;
+    }
+
+    /* Demographics + Job Banner (always safely below circular photo) */
+    .cv-meta-strip {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10pt;
+      background: var(--sidebar-bg);
+      border: 1pt solid var(--border-soft);
+      border-radius: 6pt;
+      padding: 6.5pt 11pt 6.5pt 14pt;
+      margin-bottom: 8pt;
+      font-size: 8.3pt;
+      font-weight: 700;
+      color: var(--text-main);
+      letter-spacing: 0.02em;
+    }
+
+    .cv-meta-strip::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3.5pt;
+      background: var(--gold);
+    }
+
+    .cv-meta-sep {
+      color: var(--gold);
+      margin: 0 5pt;
+      font-weight: 800;
+    }
+
+    .cv-job-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--navy);
+      color: #ffffff;
+      border-radius: 6pt;
+      padding: 6.5pt 12pt;
+      margin-bottom: 12pt;
+    }
+
+    .cv-job-label {
+      font-size: 8.5pt;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #E2ECFF;
+    }
+
+    .cv-job-value {
+      font-size: 11.5pt;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: #ffffff;
+    }
+
+    /* 2-Column Main Content */
+    .cv-body-grid {
+      display: grid;
+      grid-template-columns: 33.5% 1fr;
+      gap: 16pt;
+      flex: 1;
+      align-items: stretch;
+    }
+
+    /* Left Sidebar Panel */
+    .cv-sidebar {
+      background: var(--sidebar-bg);
+      border: 1pt solid var(--border-soft);
+      border-radius: 9pt;
+      padding: 13pt 12pt;
+      display: flex;
+      flex-direction: column;
+      gap: 13pt;
+    }
+
+    .cv-section-title {
+      font-size: 11pt;
+      font-weight: 800;
+      color: var(--navy);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding-bottom: 4pt;
+      margin-bottom: 7pt;
+      border-bottom: 1.5pt solid var(--navy);
+      position: relative;
+    }
+
+    .cv-section-title::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: -1.5pt;
+      width: 28pt;
+      height: 1.5pt;
+      background: var(--gold);
+    }
+
+    .cv-sidebar-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5.5pt;
+    }
+
+    .cv-sidebar-list li {
+      position: relative;
+      padding-left: 10pt;
+      font-size: 8.5pt;
+      font-weight: 500;
+      line-height: 1.38;
+      color: var(--text-main);
+    }
+
+    .cv-sidebar-list li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 4.5pt;
+      width: 4pt;
+      height: 4pt;
+      border-radius: 50%;
+      background: var(--gold);
+    }
+
+    .cv-lang-list {
+      gap: 4.5pt;
+    }
+
+    /* Right Main Column */
+    .cv-main {
+      display: flex;
+      flex-direction: column;
+      gap: 12pt;
+      padding-top: 2pt;
+    }
+
+    .cv-main-heading {
+      font-size: 12pt;
+      font-weight: 800;
+      color: var(--navy);
+      letter-spacing: 0.02em;
+      padding-bottom: 4pt;
+      margin-bottom: 7pt;
+      border-bottom: 1.25pt solid var(--border-soft);
+      position: relative;
+    }
+
+    .cv-main-heading::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: -1.25pt;
+      width: 42pt;
+      height: 1.5pt;
+      background: var(--gold);
+    }
+
+    .cv-summary-text {
+      font-size: 8.85pt;
+      font-weight: 400;
+      line-height: 1.52;
+      color: var(--text-muted);
+      text-align: justify;
+    }
+
+    .cv-exp-company {
+      font-size: 9.6pt;
+      font-weight: 700;
+      color: var(--text-main);
+      margin-bottom: 5.5pt;
+    }
+
+    .cv-bullet-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 4.2pt;
+    }
+
+    .cv-bullet-list li {
+      position: relative;
+      padding-left: 11pt;
+      font-size: 8.75pt;
+      font-weight: 500;
+      line-height: 1.38;
+      color: var(--text-main);
+    }
+
+    .cv-bullet-list li::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 4.6pt;
+      width: 4pt;
+      height: 4pt;
+      border-radius: 50%;
+      background: var(--navy);
+    }
+
+    /* Single-Paragraph Declaration + Applicant Signature Slot */
+    .cv-declaration {
+      margin-top: 10pt;
+      padding-top: 8pt;
+      border-top: 1pt solid var(--border-soft);
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14pt;
+      font-size: 8.3pt;
+      font-weight: 500;
+      line-height: 1.42;
+      color: var(--text-muted);
+      text-align: justify;
+    }
+
+    .cv-declaration-copy {
+      flex: 1;
+    }
+
+    .cv-declaration strong {
+      color: var(--navy);
+      font-weight: 700;
+    }
+
+    .cv-sig-box {
+      width: 148pt;
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2pt;
+    }
+
+    .cv-sig-frame {
+      width: 100%;
+      height: 36pt;
+      border: 1pt dashed #94A3B8;
+      border-radius: 5pt;
+      background: #F8FAFC;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2pt 6pt;
+      overflow: hidden;
+    }
+
+    .cv-sig-frame img {
+      max-height: 30pt;
+      max-width: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .sig-placeholder-text {
+      font-size: 7.2pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #64748B;
+      text-align: center;
+    }
+
+    .cv-sig-caption {
+      font-size: 7.2pt;
+      font-weight: 700;
+      color: var(--navy);
+      text-align: right;
+    }
+
+    /* ================= PAGE 2: COVER LETTER ================= */
+    .cl-container {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 20pt 32pt 18pt 32pt;
+    }
+
+    /* Sleek Navy/Gold Header Card */
+    .cl-header {
+      position: relative;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      gap: 20pt;
+      background: var(--sidebar-bg);
+      border: 1pt solid var(--border-soft);
+      border-radius: 10pt;
+      padding: 14pt 18pt 14pt 20pt;
+      margin-bottom: 20pt;
+    }
+
+    .cl-header::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 4.5pt;
+      background: var(--navy);
+    }
+
+    .cl-photo-wrap {
+      width: 108pt;
+      height: 108pt;
+      border-radius: 50%;
+      overflow: hidden;
+      flex-shrink: 0;
+      border: 3pt solid var(--gold);
+      background: #ffffff;
+    }
+
+    .cl-header-details {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .cl-name {
+      font-size: 20pt;
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.15;
+      letter-spacing: 0.02em;
+      margin-bottom: 8pt;
+    }
+
+    .cl-contact-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4.5pt;
+    }
+
+    .cl-contact-line {
+      display: flex;
+      align-items: center;
+      gap: 7pt;
+      font-size: 10pt;
+      font-weight: 600;
+      line-height: 1.3;
+      color: var(--text-main);
+      word-break: break-word;
+    }
+
+    .cl-contact-label {
+      color: var(--navy);
+      font-weight: 700;
+    }
+
+    .cl-to {
+      font-size: 13pt;
+      font-weight: 800;
+      line-height: 1.38;
+      color: var(--navy);
+      letter-spacing: 0.02em;
+      margin-bottom: 16pt;
+    }
+
+    .cl-subject-box {
+      border-bottom: 1.75pt solid var(--navy);
+      padding-bottom: 5pt;
+      margin-bottom: 20pt;
+      position: relative;
+    }
+
+    .cl-subject-box::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      bottom: -1.75pt;
+      width: 80pt;
+      height: 1.75pt;
+      background: var(--gold);
+    }
+
+    .cl-subject {
+      font-size: 12pt;
+      font-weight: 800;
+      color: var(--navy);
+      letter-spacing: 0.02em;
+    }
+
+    .cl-body {
+      display: flex;
+      flex-direction: column;
+      gap: 15pt;
+      font-size: 11.2pt;
+      font-weight: 400;
+      line-height: 1.65;
+      color: var(--text-main);
+    }
+
+    .cl-salutation {
+      font-size: 11.5pt;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .cl-body p {
+      text-align: justify;
+    }
+
+    .cl-closing {
+      margin-top: 6pt;
+      display: flex;
+      flex-direction: column;
+      gap: 14pt;
+      font-size: 11.2pt;
+      line-height: 1.5;
+    }
+
+    .cl-signature-name {
+      font-weight: 800;
+      color: var(--navy);
+      font-size: 12pt;
+    }
+
+    .cl-sig-block {
+      margin-top: 6pt;
+      display: flex;
+      flex-direction: column;
+      gap: 4pt;
+      width: 185pt;
+    }
+
+    .cl-sig-frame {
+      width: 100%;
+      height: 46pt;
+      border: 1.2pt dashed #94A3B8;
+      border-radius: 6pt;
+      background: #F8FAFC;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4pt 8pt;
+      overflow: hidden;
+    }
+
+    .cl-sig-frame img {
+      max-height: 38pt;
+      max-width: 100%;
+      object-fit: contain;
+      display: block;
+    }
+
+    .cl-sig-date {
+      font-size: 8.8pt;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" style="display: none;">
+    <symbol id="icon-phone" viewBox="0 0 425.2 425.2">
+      <path
+        fill="#D99B26"
+        fill-rule="evenodd"
+        d="M278.87 321.28 C272.09 324.13 257.46 326.35 241.17 322.04 C241.17 322.04 223.30 317.03 218.42 313.89 C201.91 302.17 200.20 306.48 173.79 262.11 C127.66 184.63 128.64 165.24 131.21 142.08 C131.34 138.56 131.84 135.20 132.69 132.03 C132.82 131.49 132.97 130.95 133.13 130.41 C133.16 130.32 133.19 130.23 133.23 130.10 C133.46 129.37 133.68 128.67 133.97 127.94 C134.03 127.72 134.12 127.50 134.20 127.28 C134.32 126.99 134.44 126.71 134.57 126.39 C140.45 111.72 152.51 102.02 158.94 98.69 C170.10 92.92 192.25 121.03 197.92 135.36 C199.47 139.29 199.85 142.14 199.35 144.32 C199.36 144.39 199.37 144.45 199.37 144.52 C199.37 144.52 199.35 144.52 199.31 144.48 C198.18 148.95 193.29 150.57 187.11 153.04 C178.88 156.24 170.38 163.81 168.89 166.47 L231.64 267.44 C234.64 267.98 247.38 269.18 255.12 264.90 C263.86 260.09 269.34 256.41 275.62 267.88 C278.46 273.05 281.26 281.39 283.04 289.97 C283.65 294.79 284.81 304.29 284.73 307.34 L284.81 307.27 C284.61 314.15 282.91 319.57 278.87 321.28 Z M212.60 46.86 C121.06 46.86 46.86 121.06 46.86 212.60 C46.86 304.14 121.06 378.34 212.60 378.34 C304.14 378.34 378.34 304.14 378.34 212.60 C378.34 121.06 304.14 46.86 212.60 46.86 Z"
+      />
+    </symbol>
+    <symbol id="icon-mail" viewBox="0 0 425.2 425.2">
+      <path
+        fill="#D99B26"
+        d="M383.98 212.62 C383.98 307.27 307.25 383.97 212.59 383.97 C117.95 383.97 41.22 307.27 41.22 212.62 C41.22 117.96 117.95 41.23 212.59 41.23 C307.25 41.23 383.98 117.96 383.98 212.62 Z"
+      />
+      <path
+        fill="#ffffff"
+        d="M304.30 147.64 L120.90 147.64 C128.25 152.63 211.00 206.96 212.59 207.82 C214.20 206.96 296.95 152.63 304.30 147.64 Z"
+      />
+      <path
+        fill="#ffffff"
+        d="M212.59 215.74 C210.30 214.33 124.95 157.92 119.85 154.86 L119.85 277.55 L305.36 277.55 L305.36 154.86 C300.27 157.92 214.91 214.33 212.59 215.74 Z"
+      />
+    </symbol>
+    <symbol id="icon-pin" viewBox="0 0 453.26 453.26">
+      <path
+        fill="#D99B26"
+        d="M226.64 99.71 C196.59 99.71 172.23 124.07 172.23 154.12 C172.23 184.17 196.59 208.54 226.64 208.54 C256.69 208.54 281.05 184.17 281.05 154.12 C281.05 124.07 256.69 99.71 226.64 99.71 Z"
+      />
+      <path
+        fill="#D99B26"
+        fill-rule="evenodd"
+        d="M226.64 365.41 C226.64 365.41 124.52 226.45 124.52 170.05 C124.52 113.66 170.24 67.94 226.64 67.94 C283.04 67.94 328.76 113.66 328.76 170.05 C328.76 226.45 226.64 365.41 226.64 365.41 Z M226.64 0.02 C101.48 0.02 0.02 101.48 0.02 226.64 C0.02 351.80 101.48 453.26 226.64 453.26 C351.80 453.26 453.26 351.80 453.26 226.64 C453.26 101.48 351.80 0.02 226.64 0.02 Z"
+      />
+    </symbol>
+    <symbol id="icon-passport" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="11" fill="#D99B26" />
+      <rect x="7" y="6.2" width="10" height="11.6" rx="1.2" fill="#ffffff" />
+      <circle cx="12" cy="10.8" r="2.1" fill="#D99B26" />
+      <rect x="8.8" y="14.2" width="6.4" height="1.3" rx="0.6" fill="#D99B26" />
+    </symbol>
+  </svg>
+
+  <!-- ==================== PAGE 1: CV ==================== -->
+  <section class="page page-cv">
+    <div class="accent-bar-top">
+      <div class="accent-navy"></div>
+      <div class="accent-gold"></div>
+    </div>
+
+    <div class="cv-container">
+      <!-- Header -->
+      <header class="cv-header">
+        <div class="cv-photo-wrap">
+          <img src="{{photo_src}}" alt="{{full_name}}" />
+        </div>
+
+        <div class="cv-header-info">
+          <div class="cv-name">{{full_name}}</div>
+          <div class="cv-contact-grid">
+            <div class="cv-contact-item">
+              <svg class="cv-icon"><use href="#icon-phone" /></svg>
+              <span>{{phone}}</span>
+            </div>
+
+            <div class="cv-contact-item">
+              <svg class="cv-icon"><use href="#icon-mail" /></svg>
+              <span>{{email}}</span>
+            </div>
+
+            <div class="cv-contact-item full-span">
+              <svg class="cv-icon"><use href="#icon-pin" /></svg>
+              <span>{{address}}</span>
+            </div>
+
+            <div class="cv-contact-item full-span">
+              <svg class="cv-icon"><use href="#icon-passport" /></svg>
+              <span>Passport Number: {{passport_number}}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cv-europass-wrap">
+          <img class="cv-europass" src="{{europass_src}}" alt="Europass" />
+        </div>
+      </header>
+
+      <!-- Demographics Strip (well-padded below photo) -->
+      <div class="cv-meta-strip">
+        <div>
+          <span>SEX: {{sex}}</span>
+          <span class="cv-meta-sep">|</span>
+          <span>DATE OF BIRTH: {{dob}}</span>
+          <span class="cv-meta-sep">|</span>
+          <span>NATIONALITY: {{nationality}}</span>
+        </div>
+      </div>
+
+      <!-- Job Applied For Banner -->
+      <div class="cv-job-banner">
+        <span class="cv-job-label">Job Applied For</span>
+        <span class="cv-job-value">{{job_applied_for_upper}}</span>
+      </div>
+
+      <!-- Main 2-Column Body -->
+      <div class="cv-body-grid">
+        <!-- Sidebar: SKILLS, EDUCATION, LANGUAGES -->
+        <aside class="cv-sidebar">
+          <div>
+            <h2 class="cv-section-title">Skills</h2>
+            <ul class="cv-sidebar-list">
+              <li>Extensive plant nursery care experience</li>
+              <li>Excellent proficiency in a variety of nursery plant types</li>
+              <li>Strong grasp of sales and inventory computer data systems</li>
+              <li>Superior plant identification abilities</li>
+              <li>Great verbal and written communication skills</li>
+            </ul>
+          </div>
+
+          <div>
+            <h2 class="cv-section-title">Education</h2>
+            <ul class="cv-sidebar-list">
+              <li>Diploma in Agriculture (Animal Science)</li>
+              <li>Higher School Passed</li>
+              <li>Vocational Training on Agricultural Professional Development Training</li>
+            </ul>
+          </div>
+
+          <div>
+            <h2 class="cv-section-title">Languages</h2>
+            <ul class="cv-sidebar-list cv-lang-list">
+              <li>Nepali</li>
+              <li>English</li>
+              <li>Hindi</li>
+            </ul>
+          </div>
+        </aside>
+
+        <!-- Main Column: Summary, Experience, Communication Skills -->
+        <main class="cv-main">
+          <section>
+            <h2 class="cv-main-heading">Summary</h2>
+            <p class="cv-summary-text">
+              Experienced agricultural professional with expertise in tasks such as crop management and fertilization,
+              farm equipment maintenance and repair, and field cultivation. Excellent ability to apply agricultural skills
+              to practice and yield excellent results from work. Prior experience farming in various capacities, including
+              dairy farms, vegetable farms, and orchard settings. Took on managerial roles in prior positions and
+              supervised progress in agricultural tasks completed by other workers.
+            </p>
+          </section>
+
+          <section>
+            <h2 class="cv-main-heading">Experience</h2>
+            <div class="cv-exp-company">Work at Shree Ganesh Agro Farm Nepal PVT. LTD</div>
+            <ul class="cv-bullet-list">
+              <li>Planting, watering, and maintaining flowers, shrubs, vegetables, and nursery plants</li>
+              <li>Preparing soil, mixing fertilizers, and assisting with seed germination</li>
+              <li>Operating and maintaining basic farming and gardening equipment</li>
+              <li>Loading, unloading, and arranging plants, pots, and gardening materials</li>
+              <li>Monitoring plant health and reporting pests or diseases to supervisors</li>
+              <li>Trimming, pruning, and weeding nursery and garden areas</li>
+            </ul>
+          </section>
+
+          <section>
+            <h2 class="cv-main-heading">Communication Skills</h2>
+            <ul class="cv-bullet-list">
+              <li>Able to communicate politely and professionally with customers.</li>
+              <li>Physically fit as the job involves a lot of manual labor work.</li>
+              <li>Agile and efficient.</li>
+              <li>Ability to follow instructions.</li>
+              <li>Attention to detail.</li>
+              <li>Capable of working for long hours consistently.</li>
+              <li>Multi-tasking and empathy.</li>
+              <li>Friendliness and respect.</li>
+            </ul>
+          </section>
+        </main>
+      </div>
+
+      <!-- Single-Paragraph Declaration & Applicant Signature Slot -->
+      <footer class="cv-declaration">
+        <div class="cv-declaration-copy">
+          <strong>Declaration:</strong> I hereby declare that the details and information given above are complete and true to the best of my knowledge.
+        </div>
+        <div class="cv-sig-box">
+          <div class="cv-sig-frame">{{cv_signature_slot}}</div>
+          <div class="cv-sig-caption">Applicant Signature &bull; Date: {{signed_date}}</div>
+        </div>
+      </footer>
+    </div>
+
+    <div class="accent-bar-bottom">
+      <div class="accent-gold"></div>
+      <div class="accent-navy"></div>
+    </div>
+  </section>
+
+  <!-- ==================== PAGE 2: COVER LETTER ==================== -->
+  <section class="page page-cl">
+    <div class="accent-bar-top">
+      <div class="accent-navy"></div>
+      <div class="accent-gold"></div>
+    </div>
+
+    <div class="cl-container">
+      <!-- Header -->
+      <header class="cl-header">
+        <div class="cl-photo-wrap">
+          <img src="{{photo_src}}" alt="{{full_name}}" />
+        </div>
+
+        <div class="cl-header-details">
+          <div class="cl-name">{{full_name_upper}}</div>
+          <div class="cl-contact-list">
+            <div class="cl-contact-line">
+              <svg class="cv-icon"><use href="#icon-phone" /></svg>
+              <span><span class="cl-contact-label">Phone:</span> {{phone}}</span>
+            </div>
+            <div class="cl-contact-line">
+              <svg class="cv-icon"><use href="#icon-mail" /></svg>
+              <span><span class="cl-contact-label">Email:</span> {{email}}</span>
+            </div>
+            <div class="cl-contact-line">
+              <svg class="cv-icon"><use href="#icon-pin" /></svg>
+              <span><span class="cl-contact-label">Address:</span> {{address}}</span>
+            </div>
+            <div class="cl-contact-line">
+              <svg class="cv-icon"><use href="#icon-passport" /></svg>
+              <span><span class="cl-contact-label">Passport Number:</span> {{passport_number}}</span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="cl-to">
+        TO,<br />
+        HIRING MANAGER
+      </div>
+
+      <div class="cl-subject-box">
+        <div class="cl-subject">SUBJECT: APPLICATION FOR {{job_applied_for_upper}}</div>
+      </div>
+
+      <div class="cl-body">
+        <div class="cl-salutation">Dear Hiring Manager,</div>
+
+        <p>
+          This is in reference to your vacancy advertisement for the post of {{job_applied_for_body}}. I want to offer my services to your company because I am a deserving candidate.
+        </p>
+
+        <p>
+          I am excited to contribute my talents and proficiency in customer service to your team efforts. As an engaging communicator with a proven track record in farm equipment maintenance, my focus on building strong professional relationships has been a beneficial asset throughout my career.
+        </p>
+
+        <p>
+          I've included my resume for a more in-depth illustration of my work history and accomplishments. I would appreciate the opportunity to interview whenever you get a chance. I'm eager to discuss how my personality and background fit this role. Thank you for your time and consideration of my candidacy.
+        </p>
+
+        <div class="cl-closing">
+          <div>Thank you,</div>
+          <div class="cl-sig-block">
+            <div>Kind regards,</div>
+            <div class="cl-sig-frame">{{cl_signature_slot}}</div>
+            <span class="cl-signature-name">{{full_name}}</span>
+            <div class="cl-sig-date">Date: {{signed_date}}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="accent-bar-bottom">
+      <div class="accent-gold"></div>
+      <div class="accent-navy"></div>
+    </div>
+  </section>
+</body>
+</html>

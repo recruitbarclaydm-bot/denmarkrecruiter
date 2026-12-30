@@ -4,7 +4,7 @@ import React from 'react';
 import { CandidateRecord } from '@/types';
 import { findCountryByNameOrNationality } from '@/data/countryDialCodes';
 import { getKycBadge, getDocBadge } from '@/lib/statusBadges';
-import { Search, Globe } from 'lucide-react';
+import { Search, Globe, Send, RefreshCw, CheckCircle2 } from 'lucide-react';
 
 export type QueueFunnelKey = 'all' | 'needs_kyc' | 'doc_issues' | 'docs_pending' | 'stage4' | 'ready';
 
@@ -26,6 +26,8 @@ export interface CandidateQueueProps {
   onClearSelection: () => void;
   onSelectCandidate: (candidateId: string) => void;
   onNavigateQueue?: (direction: 'up' | 'down') => void;
+  onPrepareAndDispatch?: (candidateId: string) => void;
+  preparingCandidateId?: string | null;
 }
 
 export const CandidateQueue: React.FC<CandidateQueueProps> = ({
@@ -46,6 +48,8 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
   onClearSelection,
   onSelectCandidate,
   onNavigateQueue,
+  onPrepareAndDispatch,
+  preparingCandidateId,
 }) => {
   const focusRing = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500';
 
@@ -241,6 +245,50 @@ export const CandidateQueue: React.FC<CandidateQueueProps> = ({
                   {docBadge.label}
                 </span>
               </div>
+
+              {/* Line 3: Prepare & Dispatch Action on KYC-submitted candidate rows */}
+              {onPrepareAndDispatch &&
+                ['submitted', 'verified', 'approved'].includes(String(c.kycStatus || '').trim().toLowerCase()) && (() => {
+                  const packDoc = c.documents.find(
+                    (d) => d.workflowMeta?.documentKind === 'onboarding_signature_pack'
+                  );
+                  const isPreparing = preparingCandidateId === c.id;
+                  return (
+                    <div className="mt-2.5 pl-5 flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                      <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                        {packDoc
+                          ? packDoc.workflowStatus === 'signed' || packDoc.status === 'signed_pending_review'
+                            ? 'Pack Signed'
+                            : packDoc.workflowStatus === 'approved' || packDoc.status === 'verified'
+                            ? 'Pack Approved'
+                            : 'Pack Dispatched'
+                          : 'KYC Ready for Pack'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(preparingCandidateId)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPrepareAndDispatch(c.id);
+                        }}
+                        className={`px-2.5 py-1 text-[10px] font-bold rounded-md flex items-center gap-1 transition-colors disabled:opacity-50 ${focusRing} ${
+                          packDoc
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                            : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm'
+                        }`}
+                      >
+                        {isPreparing ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : packDoc ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <Send className="w-3 h-3" />
+                        )}
+                        <span>{isPreparing ? 'Preparing...' : packDoc ? 'Re-Dispatch' : 'Prepare & Dispatch'}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
             </div>
           );
         })}

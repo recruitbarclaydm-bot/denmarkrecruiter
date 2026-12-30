@@ -28,6 +28,7 @@ import {
   SchemeType,
 } from '@/types';
 import { prepareUploadFile } from '@/utils/imageCompression';
+import { generateOnboardingDocumentPack } from '@/lib/documentTemplates';
 import { useToast } from '@/context/ToastContext';
 import { INITIAL_CANDIDATES } from '@/data/mockUsers';
 import {
@@ -64,15 +65,27 @@ interface PortalStoreContextType {
     purpose: string,
     files: File | File[],
     payment?: { amount: number; currency: 'EUR' | 'NPR' | 'USD' } | null,
-    actor?: string
+    actor?: string,
+    documentKind?: 'onboarding_signature_pack' | 'standard'
   ) => Promise<void>;
+  prepareAndDispatchOnboardingPack: (
+    candidateId: string,
+    actor?: string
+  ) => Promise<{ dispatched: boolean; emailSent: boolean; emailError?: string; error?: string }>;
   submitDispatchedDocResponse: (
     candidateId: string,
     docId: string,
     signedFiles: File | File[],
     receiptFile?: File | null,
-    transactionRef?: string
+    transactionRef?: string,
+    extraMeta?: Partial<DispatchedWorkflowMeta>
   ) => Promise<void>;
+  signAndSubmitOnboardingPack: (
+    candidateId: string,
+    docId: string,
+    signatureDataUrl: string,
+    confirmationAccepted: boolean
+  ) => Promise<{ signed: boolean; emailSent: boolean; emailError?: string; error?: string }>;
   reviewDispatchedDocument: (
     candidateId: string,
     docId: string,
@@ -1854,7 +1867,8 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     purpose: string,
     filesOrFile: File | File[],
     payment?: { amount: number; currency: 'EUR' | 'NPR' | 'USD' } | null,
-    actor = 'Coordinator Desk'
+    actor = 'Coordinator Desk',
+    documentKind: 'onboarding_signature_pack' | 'standard' = 'standard'
   ) => {
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     if (!candidate) throw new Error('Candidate profile is not available.');
@@ -1905,6 +1919,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const workflowMeta: DispatchedWorkflowMeta = {
       schema: 'dispatched_workflow_v1',
+      documentKind,
       purpose: purpose.trim(),
       paymentAmount: paymentAmountStr,
       currency: numericAmount > 0 ? currency : undefined,
@@ -1963,7 +1978,8 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     docId: string,
     signedFilesOrFile: File | File[],
     receiptFile?: File | null,
-    transactionRef?: string
+    transactionRef?: string,
+    extraMeta?: Partial<DispatchedWorkflowMeta>
   ) => {
     const candidate = candidatesRef.current.find((item) => item.id === candidateId);
     const targetDoc = candidate?.documents.find((d) => d.id === docId);
@@ -2034,6 +2050,7 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const updatedMeta: DispatchedWorkflowMeta = {
       schema: 'dispatched_workflow_v1',
+      documentKind: extraMeta?.documentKind || targetDoc.workflowMeta?.documentKind,
       purpose: targetDoc.purpose || targetDoc.body || '',
       paymentAmount: targetDoc.paymentAmount ?? null,
       currency: targetDoc.workflowMeta?.currency,
@@ -2042,6 +2059,10 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       officialFiles: targetDoc.officialFiles || targetDoc.workflowMeta?.officialFiles,
       signedStoragePath: primarySignedStoragePath,
       signedFiles: uploadedSignedFiles,
+      signatureStoragePath: extraMeta?.signatureStoragePath || targetDoc.workflowMeta?.signatureStoragePath,
+      signatureStamped: extraMeta?.signatureStamped ?? targetDoc.workflowMeta?.signatureStamped,
+      confirmationAccepted: extraMeta?.confirmationAccepted ?? targetDoc.workflowMeta?.confirmationAccepted,
+      signedAt: extraMeta?.signedAt || targetDoc.workflowMeta?.signedAt,
       receiptStoragePath,
       transactionRef: transactionRef?.trim() || targetDoc.transactionRef,
       dispatchedAt: targetDoc.workflowMeta?.dispatchedAt || targetDoc.uploadedAt || new Date().toISOString(),
@@ -2078,6 +2099,189 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
     if (auditError) throw auditError;
     await refreshStore();
+  };
+
+  const prepareAndDispatchOnboardingPack = async (
+    candidateId: string,
+    actor = 'Coordinator Desk'
+  ): Promise<{ dispatched: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
+    const candidate = candidatesRef.current.find((item) => item.id === candidateId);
+    if (!candidate) {
+      const msg = 'Candidate record is not loaded.';
+      showToast(msg, 'error');
+      return { dispatched: false, emailSent: false, emailError: msg, error: msg };
+    }
+
+    const packTitle = 'Official Onboarding Pack (Europass CV, Cover Letter & Sponsorship Letter)';
+    const packPurpose =
+      'Please preview your 2-page Europass CV & Cover Letter and 2-page Official Sponsorship Letter, draw your electronic signature, confirm your details & subscription terms, and click Sign & Submit.';
+
+    try {
+      const { cvFile, sponsorshipFile } = await generateOnboardingDocumentPack(candidate);
+      await dispatchWorkflowDocument(
+        candidateId,
+        packTitle,
+        packPurpose,
+        [cvFile, sponsorshipFile],
+        null,
+        actor,
+        'onboarding_signature_pack'
+      );
+
+      try {
+        const { data: emailRes, error: emailErr } = await supabase.functions.invoke(
+          'notify-document-dispatch',
+          {
+            body: {
+              eventType: 'dispatched',
+              candidateId: candidate.id,
+              candidateName: candidate.name,
+              candidateEmail: candidate.email,
+              documentTitle: packTitle,
+              purpose: packPurpose,
+              paymentAmount: 0,
+              currency: 'EUR',
+              attachedFileNames: [cvFile.name, sponsorshipFile.name],
+              fileCount: 2,
+            },
+          }
+        );
+
+        if (emailErr || !emailRes?.sent) {
+          return {
+            dispatched: true,
+            emailSent: false,
+            emailError: emailErr?.message || emailRes?.error || 'SMTP2GO email unavailable',
+          };
+        }
+        return { dispatched: true, emailSent: true };
+      } catch (emailException) {
+        return {
+          dispatched: true,
+          emailSent: false,
+          emailError: emailException instanceof Error ? emailException.message : 'SMTP2GO unreachable',
+        };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate and dispatch onboarding PDF pack.';
+      console.error('prepareAndDispatchOnboardingPack error:', err);
+      showToast(msg, 'error');
+      return { dispatched: false, emailSent: false, emailError: msg, error: msg };
+    }
+  };
+
+  const signAndSubmitOnboardingPack = async (
+    candidateId: string,
+    docId: string,
+    signatureDataUrl: string,
+    confirmationAccepted: boolean
+  ): Promise<{ signed: boolean; emailSent: boolean; emailError?: string; error?: string }> => {
+    if (!confirmationAccepted) {
+      return {
+        signed: false,
+        emailSent: false,
+        error: 'Please check the confirmation and subscription agreement box before submitting.',
+      };
+    }
+    if (!signatureDataUrl) {
+      return {
+        signed: false,
+        emailSent: false,
+        error: 'Please draw your signature inside the signature pad first.',
+      };
+    }
+
+    const candidate = candidatesRef.current.find((item) => item.id === candidateId);
+    const targetDoc = candidate?.documents.find((d) => d.id === docId);
+    if (!candidate || !targetDoc) {
+      return {
+        signed: false,
+        emailSent: false,
+        error: 'Dispatched document pack not found.',
+      };
+    }
+
+    const signedDateReadable = new Date().toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    const signedAtIso = new Date().toISOString();
+
+    try {
+      // 1. Stamp candidate drawn signature + date onto CV, Cover Letter, and Sponsorship Letter PDFs
+      const { cvFile, sponsorshipFile } = await generateOnboardingDocumentPack(candidate, {
+        signatureDataUrl,
+        signedDate: signedDateReadable,
+      });
+
+      // 2. Upload drawn signature image to private storage
+      let signatureStoragePath: string | undefined;
+      try {
+        signatureStoragePath = await uploadDocumentData(
+          candidateId,
+          'candidate-drawn-signature.png',
+          signatureDataUrl,
+          false,
+          'signature_'
+        );
+      } catch (sigUploadErr) {
+        console.warn('Signature image backup upload warning:', sigUploadErr);
+      }
+
+      // 3. Upload final signed PDFs & update dossier_documents status to 'signed' ('signed_pending_review')
+      await submitDispatchedDocResponse(
+        candidateId,
+        docId,
+        [cvFile, sponsorshipFile],
+        null,
+        undefined,
+        {
+          documentKind: 'onboarding_signature_pack',
+          signatureStamped: true,
+          confirmationAccepted: true,
+          signedAt: signedAtIso,
+          signatureStoragePath,
+        }
+      );
+
+      // 4. Email confirmation copy via SMTP2GO Edge Function
+      try {
+        const { data: emailRes, error: emailErr } = await supabase.functions.invoke(
+          'notify-document-dispatch',
+          {
+            body: {
+              eventType: 'signed_confirmation',
+              candidateId: candidate.id,
+              candidateName: candidate.name,
+              candidateEmail: candidate.email,
+              documentTitle: targetDoc.title,
+              signedAt: signedDateReadable,
+              signedFileNames: [cvFile.name, sponsorshipFile.name],
+            },
+          }
+        );
+
+        if (emailErr || !emailRes?.sent) {
+          return {
+            signed: true,
+            emailSent: false,
+            emailError: emailErr?.message || emailRes?.error || 'SMTP2GO confirmation unavailable',
+          };
+        }
+        return { signed: true, emailSent: true };
+      } catch (emailException) {
+        return {
+          signed: true,
+          emailSent: false,
+          emailError: emailException instanceof Error ? emailException.message : 'SMTP2GO unreachable',
+        };
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to stamp signature and submit PDFs.';
+      console.error('signAndSubmitOnboardingPack error:', err);
+      return { signed: false, emailSent: false, error: msg };
+    }
   };
 
   const sendDocumentApprovedEmail = async (
@@ -4088,7 +4292,9 @@ export const PortalStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         uploadCandidateAvatar,
         uploadCoreDocument,
         dispatchWorkflowDocument,
+        prepareAndDispatchOnboardingPack,
         submitDispatchedDocResponse,
+        signAndSubmitOnboardingPack,
         reviewDispatchedDocument,
         deleteDispatchedDocument,
         selectCandidate,

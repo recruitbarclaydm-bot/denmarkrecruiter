@@ -17,6 +17,7 @@ import { DocumentSigningModal } from '@/components/portal/DocumentSigningModal';
 import { WelcomeKycModal, WelcomeKycModalMode } from '@/components/portal/WelcomeKycModal';
 import { DispatchedDocAlertModal } from '@/components/portal/DispatchedDocAlertModal';
 import { VerifiedKycDossierView } from '@/components/portal/VerifiedKycDossierView';
+import { OnboardingSignSubmitCard } from '@/components/portal/OnboardingSignSubmitCard';
 import { DocPreviewModal } from '@/components/shared/DocPreviewModal';
 import { PrivateDossierSummary } from '@/components/shared/PrivateDossierSummary';
 import { generateAndDownloadVfsIcs } from '@/lib/icsGenerator';
@@ -1912,8 +1913,15 @@ export default function CandidatePortalPage() {
                         )}
                       </div>
 
-                      {/* Steps 2-4 (Interactive Upload & Submit) OR Submitted Summary */}
-                      {isInteractive ? (
+                      {/* Steps 2-4 (Interactive Onboarding Sign & Submit OR File Upload & Submit) OR Submitted Summary */}
+                      {isInteractive && doc.workflowMeta?.documentKind === 'onboarding_signature_pack' ? (
+                        <OnboardingSignSubmitCard
+                          candidate={candidate}
+                          doc={doc}
+                          officialAttachments={officialAttachments}
+                          onOpenStoragePath={handleOpenSignedStorage}
+                        />
+                      ) : isInteractive ? (
                         <div className="space-y-4">
                           <div className={`grid grid-cols-1 ${requiresPayment ? 'md:grid-cols-2' : ''} gap-4`}>
                             {/* Step 2 — Upload Signed Document(s) * */}

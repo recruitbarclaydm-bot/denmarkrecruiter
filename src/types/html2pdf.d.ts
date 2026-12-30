@@ -12,6 +12,7 @@ declare module 'html2pdf.js' {
     set(options: Html2PdfOptions): Html2PdfInstance;
     from(element: HTMLElement | string): Html2PdfInstance;
     save(): Promise<void>;
+    outputPdf(type: 'blob'): Promise<Blob>;
     outputPdf(): Promise<string>;
   }
 

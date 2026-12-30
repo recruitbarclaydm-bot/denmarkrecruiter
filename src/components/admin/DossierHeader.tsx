@@ -14,6 +14,7 @@ import {
   Copy,
   RefreshCw,
   Star,
+  FileCheck,
 } from 'lucide-react';
 
 export interface DossierHeaderProps {
@@ -21,6 +22,8 @@ export interface DossierHeaderProps {
   passportAlert: { text: string; badgeClass: string } | null;
   slaAlert: { text: string; badgeClass: string } | null;
   isExportingZip: boolean;
+  isPreparingPack?: boolean;
+  onPrepareAndDispatch?: () => void;
   onOpenDispatchModal: () => void;
   onAdvanceStage: () => void;
   onOpenContractGenerator: () => void;
@@ -35,6 +38,8 @@ export const DossierHeader: React.FC<DossierHeaderProps> = ({
   passportAlert,
   slaAlert,
   isExportingZip,
+  isPreparingPack = false,
+  onPrepareAndDispatch,
   onOpenDispatchModal,
   onAdvanceStage,
   onOpenContractGenerator,
@@ -159,6 +164,23 @@ export const DossierHeader: React.FC<DossierHeaderProps> = ({
 
       {/* Right: Primary Solid CTAs + Outlined Secondary Controls */}
       <div className="flex items-center gap-2 flex-wrap shrink-0">
+        {onPrepareAndDispatch &&
+          ['submitted', 'verified', 'approved'].includes(String(candidate.kycStatus || '').trim().toLowerCase()) && (
+            <button
+              type="button"
+              disabled={isPreparingPack}
+              onClick={onPrepareAndDispatch}
+              className={`px-3.5 py-2 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5 transition-colors disabled:opacity-50 ${focusRing}`}
+            >
+              {isPreparingPack ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileCheck className="w-3.5 h-3.5" />
+              )}
+              <span>{isPreparingPack ? 'Preparing PDFs...' : 'Prepare & Dispatch'}</span>
+            </button>
+          )}
+
         <button
           type="button"
           onClick={onOpenDispatchModal}

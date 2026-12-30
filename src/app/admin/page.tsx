@@ -88,6 +88,7 @@ export default function AdminPage() {
     rejectDocument,
     approveKyc,
     rejectKyc,
+    prepareAndDispatchOnboardingPack,
     setCandidateStage,
     refreshStore,
     adminCrmMetadata,
@@ -165,6 +166,7 @@ export default function AdminPage() {
   const [isBulkVerifyingDocs, setIsBulkVerifyingDocs] = useState(false);
   const [isConfirmVerifyAllOpen, setIsConfirmVerifyAllOpen] = useState(false);
   const [isVerifyingSingleDoc, setIsVerifyingSingleDoc] = useState(false);
+  const [preparingCandidateId, setPreparingCandidateId] = useState<string | null>(null);
 
   // Sync dark theme class for consistent Coordinator Desk contrast
   useEffect(() => {
@@ -590,6 +592,30 @@ export default function AdminPage() {
     const ok = await approveAccount(activeCandidate.id, sponsorCodeInput.trim(), caseOrderIdInput.trim(), user.name);
     if (ok) {
       showToast(`Account approved and portal unlocked for ${activeCandidate.name}.`, 'success');
+    }
+  };
+
+  const handlePrepareAndDispatch = async (targetCandidateId: string) => {
+    if (preparingCandidateId) return;
+    const targetCand = candidates.find((c) => c.id === targetCandidateId);
+    setPreparingCandidateId(targetCandidateId);
+    try {
+      const res = await prepareAndDispatchOnboardingPack(targetCandidateId, user.name);
+      if (!res.dispatched) return;
+      const candLabel = targetCand?.name || 'candidate';
+      if (res.emailSent) {
+        showToast(
+          `Generated & dispatched CV/Cover Letter + Sponsorship Letter for ${candLabel} and emailed via SMTP2GO.`,
+          'success'
+        );
+      } else {
+        showToast(
+          `Prepared & dispatched PDFs for ${candLabel} (SMTP2GO email notice skipped: ${res.emailError || 'unavailable'}).`,
+          'warning'
+        );
+      }
+    } finally {
+      setPreparingCandidateId(null);
     }
   };
 
@@ -1250,6 +1276,8 @@ Please log in to complete your KYC declaration and review official documents.`;
         if (activeMobileSection === 'queue') setActiveMobileSection('overview');
       }}
       onNavigateQueue={handleNavigateQueue}
+      onPrepareAndDispatch={(id) => void handlePrepareAndDispatch(id)}
+      preparingCandidateId={preparingCandidateId}
     />
   );
 
@@ -1391,6 +1419,8 @@ Please log in to complete your KYC declaration and review official documents.`;
                 passportAlert={passportValidityAlert}
                 slaAlert={slaWarningAlert}
                 isExportingZip={isExportingZip}
+                isPreparingPack={preparingCandidateId === activeCandidate.id}
+                onPrepareAndDispatch={() => void handlePrepareAndDispatch(activeCandidate.id)}
                 onOpenDispatchModal={openDispatchModal}
                 onAdvanceStage={handleStageAdvance}
                 onOpenContractGenerator={() => setIsContractGeneratorOpen(true)}
